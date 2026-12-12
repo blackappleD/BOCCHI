@@ -1,11 +1,12 @@
+using BOCCHI.Automator.Data;
 using BOCCHI.Automator.Services;
 using BOCCHI.Common;
 using BOCCHI.Common.Config;
-using BOCCHI.Common.Data.Paths;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.UI;
+using BOCCHI.Treasure.Services;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Plugin.Services;
 using Ocelot.Services.Translation;
@@ -17,7 +18,8 @@ public class AutomatorRenderer
 (
     Func<IAutomator> automatorFactory,
     IAutomatorMemory memory,
-    UIConfig uiConfig,
+    AutomatorConfig config,
+    ITreasureHunter hunter,
     IPotCycleTracker potCycle,
     IZoneProvider zones,
     IDataManager data,
@@ -32,7 +34,10 @@ public class AutomatorRenderer
 
     public void Render()
     {
-        BocchiUi.DrawIntro(translator.T(".automation.automator.description"));
+        if (!Automator.Enabled)
+        {
+            BocchiUi.DrawIntro(translator.T(".automation.automator.description"));
+        }
 
         if (ImGui.Button(Automator.Enabled
             ? translator.T(".automation.automator.disable")
@@ -41,66 +46,48 @@ public class AutomatorRenderer
             Automator.Toggle();
         }
 
-        AutomatorPathControls.Draw(Automator, zones, translator, showRefresh: Automator.Enabled);
+        ImGui.Spacing();
+        PotTimerUi.Draw(potCycle, zones, data, translator);
 
-        bool inOccult = zones.GetZone().IsOccultCrescentZone();
-        if (!Automator.Enabled && !HasDetails() && !inOccult)
+        if (!Automator.Enabled)
         {
             return;
         }
 
-        ImGui.Spacing();
-
-        PotTimerUi.Draw(potCycle, zones, data, translator);
-        ImGui.Spacing();
-
-        if (Automator.Enabled)
+        if (Automator.CurrentState is AutomatorState.Idle or AutomatorState.ApplyingBuffs)
         {
             Automator.Render();
         }
 
-        if (memory.TryRemember<GoalMemory>(out GoalMemory goalMemory))
+        if (WhyIdle() is { } why)
         {
-            BocchiUi.LabelledValue(
-                translator.T(".status.goal"),
-                GoalFormatHelper.Describe(goalMemory.Goal, translator, data));
-        }
-
-        if (memory.TryRemember<PotChestFarmMemory>(out PotChestFarmMemory potFarm))
-        {
-            BocchiUi.LabelledValue(
-                translator.T(".automation.automator.pot_chest_farm"),
-                GoalFormatHelper.FateName(data, potFarm.FateId.Value));
-            BocchiUi.LabelledValue(
-                translator.T(".automation.automator.chests_remaining"),
-                $"{potFarm.RemainingChests}/{potFarm.TotalChests}");
-            if (potFarm.TotalChests > 0)
-            {
-                float cleared = 1f - (potFarm.RemainingChests / (float)potFarm.TotalChests);
-                BocchiUi.DrawPercentBar(
-                    cleared,
-                    Math.Min(220f, ImGui.GetContentRegionAvail().X),
-                    $"{potFarm.RemainingChests}/{potFarm.TotalChests}");
-            }
-        }
-
-        if (memory.TryRemember<GoalPathStepMemory>(out GoalPathStepMemory goalPathStepMemory))
-        {
-            int stepIndex = 1;
-            foreach (IPathStep step in goalPathStepMemory.PathSteps)
-            {
-                BocchiUi.LabelledValue(
-                    $"{translator.T(".status.current_step")} {stepIndex++}",
-                    PathStepFormatHelper.Describe(step, translator, data));
-            }
+            BocchiUi.DrawStatusChip(translator.T($".automation.automator.why.{why}"), BocchiUi.StatusChipKind.Warn);
         }
     }
 
-    public bool ShouldRender() => uiConfig.ShowAutomationSection;
+    public bool ShouldRender() => true;
 
-    private bool HasDetails() =>
-        Automator.Enabled
-        || memory.TryRemember<GoalMemory>(out GoalMemory _)
-        || memory.TryRemember<PotChestFarmMemory>(out PotChestFarmMemory _)
-        || memory.TryRemember<GoalPathStepMemory>(out GoalPathStepMemory _);
+    private string? WhyIdle()
+    {
+        if (Automator.IsPotsAndTreasure)
+        {
+            return null;
+        }
+
+        if (memory.TryRemember<NavigationInterruptedMemory>(out NavigationInterruptedMemory _))
+        {
+            return "stop_after_return";
+        }
+
+        if (Automator.CurrentState != AutomatorState.Idle
+            || memory.TryRemember<GoalMemory>(out GoalMemory _)
+            || (hunter.Running && !hunter.Paused))
+        {
+            return null;
+        }
+
+        return config is { ShouldDoFates: false, ShouldDoCriticalEncounters: false, ShouldFarmPotChests: false, ShouldPrepositionToPots: false }
+            ? "nothing_allowed"
+            : "waiting";
+    }
 }

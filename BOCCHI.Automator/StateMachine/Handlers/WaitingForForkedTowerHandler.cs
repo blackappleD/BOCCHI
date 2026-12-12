@@ -1,5 +1,4 @@
 using BOCCHI.Automator.Data;
-using BOCCHI.Automator.Services.Goals;
 using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.CriticalEncounters;
@@ -8,10 +7,7 @@ using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.Services.Paths;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
-using ECommons.Throttlers;
-using Ocelot.Actions;
 using Ocelot.Chain;
 using Ocelot.Extensions;
 using Ocelot.Ipc.VNavmesh;
@@ -24,10 +20,6 @@ using System.Numerics;
 
 namespace BOCCHI.Automator.StateMachine.Handlers;
 
-/// <summary>
-/// Parks on the Forked Tower pad until the tower teleports us in (or registration lapses).
-/// Blood still needs the player to offer ciphers at the reliquary by hand — we only remind them.
-/// </summary>
 public class WaitingForForkedTowerHandler
 (
     IAutomatorMemory memory,
@@ -48,7 +40,7 @@ public class WaitingForForkedTowerHandler
 
     private const float ArrivalHeight = 10f;
 
-    // Generous so walking over to the reliquary to offer ciphers does not drag us back.
+    // Large enough that walking to the reliquary doesn't pull you back.
     private const float LeashRadius = 25f;
 
     public override StatePriority GetScore()

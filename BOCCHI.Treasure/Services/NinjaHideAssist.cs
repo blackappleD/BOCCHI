@@ -4,10 +4,8 @@ using BOCCHI.Common.Data.Zones;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using ECommons.Throttlers;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
-using Ocelot.Actions;
 using Ocelot.Extensions;
 using Ocelot.Services.PlayerState;
 using System.Numerics;
@@ -45,8 +43,23 @@ public sealed class NinjaHideAssist(
     public bool IsMounted =>
         conditions[ConditionFlag.Mounted] || conditions[ConditionFlag.Mounting];
 
+    private static readonly TimeSpan QuietBeforeSwapBack = TimeSpan.FromSeconds(10);
+
+    private DateTime? quietSinceUtc;
+
+    // Don't swap back at once: the threat comes and goes, and Hide has a 20 s recast.
+    public void RestorePreviousGearsetWhenQuiet()
+    {
+        quietSinceUtc ??= DateTime.UtcNow;
+        if (DateTime.UtcNow - quietSinceUtc.Value >= QuietBeforeSwapBack)
+        {
+            RestorePreviousGearsetIfNeeded();
+        }
+    }
+
     public bool EnsureReady(int ninjaGearsetNumber)
     {
+        quietSinceUtc = null;
         if (conditions[ConditionFlag.InCombat])
         {
             return false;
@@ -77,6 +90,8 @@ public sealed class NinjaHideAssist(
         TryCastHide();
         return false;
     }
+
+    public bool IsHideRecharging => IsNinja && !IsStealthed && Hide.GetRecastTime() > 0f;
 
     public unsafe bool CanBecomeNinja(int gearsetNumber)
     {
@@ -324,7 +339,7 @@ public sealed class NinjaHideAssist(
             return false;
         }
 
-        // Gearset numbers are 1-based in the UI; module slots are 0-based.
+        // Gearset 1 in the game is slot 0 here.
         int slot = gearsetNumber - 1;
         if (!module->IsValidGearset(slot))
         {

@@ -22,6 +22,8 @@ public class TeleportCommand
     ITranslator<TeleportCommand> translator
 ) : OcelotCommand(translator)
 {
+    private readonly ITranslator<TeleportCommand> translator = translator;
+
     public override string Command => "tp";
 
     public override List<string> Aliases => ["teleport"];
@@ -43,24 +45,18 @@ public class TeleportCommand
 
         if (mode is not ("" or "fate" or "pot" or "ce"))
         {
-            chat.PrintError("Usage: /bocchi tp [fate|ce|pot]");
+            chat.PrintError(translator.T(".usage"));
             return;
         }
 
         if (destination is not { } target)
         {
-            chat.PrintError("No matching fate/CE found.");
+            chat.PrintError(translator.T(".nothing_found"));
             return;
         }
 
-        if (!navigation.CanTeleport(target, out string? reason))
-        {
-            chat.PrintError(reason ?? "Cannot teleport.");
-            return;
-        }
-
-        navigation.TeleportToward(target, "Slash teleport", "slash_tp");
-        chat.Print("Teleporting…");
+        navigation.PathTo(target, "Slash teleport", "slash_tp");
+        chat.Print(translator.T(".travelling"));
     }
 
     private Vector3? GetFateDestination(bool pots)

@@ -1,4 +1,3 @@
-using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.SupportJobs;
@@ -9,6 +8,7 @@ using Ocelot.Rotation.Services;
 using Ocelot.Services.Logger;
 using Ocelot.Services.PlayerState;
 using Ocelot.Services.PluginStatus;
+using Ocelot.Services.Translation;
 
 namespace BOCCHI.Automator.Services;
 
@@ -24,12 +24,15 @@ public class AutoRotationController(
     IRotationSolverRebornIpc rsr,
     ISupportJobFactory supportJobs,
     IAutomatorMemory memory,
-    ILogger<AutoRotationController> logger
+    ILogger<AutoRotationController> logger,
+    ITranslator<AutoRotationController> translator
 )
 {
     private CombatActivity? lastEnabledActivity;
 
     private string? lastSyncSkipReason;
+
+    private DateTime nextPrepareRetryUtc;
     private bool CombatSuppressedByActivity =>
         memory.TryRemember<PotChestFarmMemory>(out PotChestFarmMemory _)
         || memory.TryRemember<PendingPotChestFarmMemory>(out PendingPotChestFarmMemory _);
@@ -43,7 +46,7 @@ public class AutoRotationController(
                 config.CombatAutorotation,
                 pluginStatus,
                 rsr,
-                message => CombatAutorotationSetup.PrintError(chat, uiConfig, message)))
+                (key, args) => CombatAutorotationSetup.PrintError(chat, uiConfig, translator, key, args)))
         {
             session.Teardown();
             return;
@@ -54,7 +57,13 @@ public class AutoRotationController(
         SyncActivityCombat();
     }
 
-    public void TeardownForIllegalMode() => session.Teardown();
+    public void TeardownForIllegalMode()
+    {
+        session.Teardown();
+        lastEnabledActivity = null;
+    }
+
+    public int SessionGeneration => session.Generation;
 
     // The tower is fought like one long CE: BossMod AI + job rotation, nothing else from Illegal Mode.
     public void EnableForForkedTower()
@@ -134,6 +143,27 @@ public class AutoRotationController(
         session.Tick(CurrentPhantomJobId());
     }
 
+    // Plugin collections load BOCCHI before the combat plugin; without a retry the whole run had no rotation.
+    public void RetryPrepare()
+    {
+        if (session.ActiveRecipe.IsActive
+            || !config.CombatAutorotation.UsesCombatAutomation()
+            || DateTime.UtcNow < nextPrepareRetryUtc)
+        {
+            return;
+        }
+
+        nextPrepareRetryUtc = DateTime.UtcNow.AddSeconds(2);
+        if (!CombatAutorotationSetup.ValidatePlugins(config.CombatAutorotation, pluginStatus, rsr, (_, _) => { }))
+        {
+            return;
+        }
+
+        logger.Info("Combat plugin for {Rotation} is loaded now — starting the rotation", config.CombatAutorotation);
+        session.Prepare(CombatAutorotationSetup.ToRecipe(config));
+        lastEnabledActivity = null;
+    }
+
     private void EnableActivity(CombatActivity activity)
     {
         if (!config.CombatAutorotation.UsesCombatAutomation())
@@ -143,7 +173,7 @@ public class AutoRotationController(
             return;
         }
 
-        // Re-issuing Enable every tick made RSR flip Targeting Henched ↔ Off in FATEs (Lumi).
+        // Re-issuing Enable every tick made RSR flip Targeting between Henched and Off in FATEs.
         if (lastEnabledActivity == activity)
         {
             return;

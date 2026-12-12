@@ -1,4 +1,4 @@
-using System.Numerics;
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Common.Services;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -11,7 +11,6 @@ using Ocelot.Chain;
 using Ocelot.Chain.Extensions;
 using Ocelot.Chain.Middleware.Step;
 using Ocelot.Extensions;
-using Ocelot.Ipc.VNavmesh;
 using Ocelot.Services.PlayerState;
 
 namespace BOCCHI.Services.Repair;
@@ -24,10 +23,12 @@ public class NpcRepairStep
     IObjectTable objects,
     IDataManager data,
     IPlayer player,
-    IVNavmeshIpc vnav,
+    MappingTheRealmTrips trips,
     IRepairService repairService
 ) : ChainRecipe(chains)
 {
+    private readonly MappingTheRealmTrip walk = trips.Create("NpcRepair::Walk");
+
     public override string Name => "NpcRepair";
 
     protected override IChain Compose(IChain chain)
@@ -54,12 +55,9 @@ public class NpcRepairStep
 
         if (repairOpen)
         {
-            vnav.Stop();
+            walk.Cancel();
 
-            AddonSelectYesno* yesno = gui.GetAddonByName<AddonSelectYesno>("SelectYesno");
-            if (yesno != null
-                && yesno->AtkUnitBase.IsVisible
-                && yesno->AtkUnitBase.UldManager.NodeList[15]->IsVisible())
+            if (AddonHelpers.TryGetSelectYesno(out AddonSelectYesno* yesno))
             {
                 if (!EzThrottler.Throttle("NpcRepair::Yes", 500))
                 {
@@ -80,8 +78,7 @@ public class NpcRepairStep
 
             if (!repair->RepairAllButton->IsEnabled)
             {
-                // Button disabled while gear still needs repair = UI not ready / wrong state.
-                // Do not treat as success (that was "walk to NPC, leave without repairing").
+                // A disabled button here means the window isn't ready yet, not that the repair is done.
                 if (repairService.ShouldRepair())
                 {
                     return StepResult.Failure("RepairAll not ready");
@@ -107,7 +104,7 @@ public class NpcRepairStep
         nint selectAddr = gui.GetAddonByName("SelectIconString", 1).Address;
         if (selectAddr != nint.Zero)
         {
-            vnav.Stop();
+            walk.Cancel();
             if (!RepairNpc.TryFindNearby(objects, data, player.Position, out _, out int menuIndex)
                 || menuIndex < 0)
             {
@@ -144,16 +141,17 @@ public class NpcRepairStep
         float dist = npc.Position.Distance2D(player.Position);
         if (dist > RepairNpc.InteractRadius)
         {
-            if (vnav.IsNavmeshReady() && EzThrottler.Throttle("NpcRepair::Path", 1000))
+            // Cancel first: Go ignores the same target, even after that route failed.
+            if (!walk.IsRunning && EzThrottler.Throttle("NpcRepair::Path", 1000))
             {
-                Vector3 dest = npc.Position.GetApproachPosition(player.Position, 2.5f);
-                vnav.PathfindAndMoveCloseTo(dest, false, 1.5f);
+                walk.Cancel();
+                walk.Go(npc.Position, RepairNpc.InteractRadius - 1f, baseId: npc.BaseId);
             }
 
             return StepResult.Failure("Approaching mender");
         }
 
-        vnav.Stop();
+        walk.Cancel();
         if (!EzThrottler.Throttle("NpcRepair::Interact", 1000))
         {
             return StepResult.Failure("Wait interact");

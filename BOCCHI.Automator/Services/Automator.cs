@@ -3,19 +3,17 @@ using BOCCHI.Automator.Services.Goals;
 using BOCCHI.Automator.Services.PotTreasure;
 using BOCCHI.Common;
 using BOCCHI.Common.Config;
-using BOCCHI.Common.Data.Aethernet;
 using BOCCHI.Common.Data.Fates;
 using BOCCHI.Common.Data.Goals;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.Services.Paths;
 using BOCCHI.Treasure.Services;
 using Dalamud.Plugin.Services;
 using Ocelot.Chain;
 using Ocelot.Extensions;
-using Ocelot.Ipc.Lifestream;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Logger;
@@ -37,13 +35,11 @@ public class Automator
     IChainManager manager,
     IPathfinder pathfinder,
     IVNavmeshIpc vnav,
-    ILifestreamIpc lifestream,
     IZoneProvider zones,
     IFateRepository fates,
     IPotCycleTracker potCycle,
     IObjectTable objects,
     IChatGui chat,
-    PotsConfig potsConfig,
     AutomatorConfig automatorConfig,
     ForkedTowerConfig forkedTowerConfig,
     IForkedTowerRegistration forkedTower,
@@ -55,6 +51,7 @@ public class Automator
     Func<ITreasureHunter> hunterFactory,
     PotChestLocationSyncService potChests,
     ITranslator<MainWindow> translator,
+    IMappingTheRealmIpc mtr,
     ILogger<Automator> logger
 ) : IAutomator, IOnUpdate, IOnStop
 {
@@ -113,7 +110,7 @@ public class Automator
             "Illegal Mode suspend for treasure hunt: {Was} → {Now} (state was {State})",
             SuspendedForTreasure,
             suspended,
-            CurrentState?.ToString() ?? "null");
+            CurrentState?.ToString() ?? "none");
         SuspendedForTreasure = suspended;
         if (!suspended)
         {
@@ -136,7 +133,7 @@ public class Automator
             "Illegal Mode suspend for shopping: {Was} → {Now} (state was {State})",
             SuspendedForShopping,
             suspended,
-            CurrentState?.ToString() ?? "null");
+            CurrentState?.ToString() ?? "none");
         SuspendedForShopping = suspended;
         if (!suspended)
         {
@@ -156,12 +153,28 @@ public class Automator
     public void SoftStopPathfinding()
     {
         PathStepSoftStop.Stop(manager, pathfinder, vnav);
-        AethernetTeleport.AbortIfBusy(lifestream);
+    }
+
+    // Every route goes through MappingTheRealm; without it a mode starts and then never moves.
+    private bool MissingMappingTheRealm()
+    {
+        if (mtr.IsAvailable)
+        {
+            return false;
+        }
+
+        BocchiChat.Print(chat, uiConfig, string.Format(translator.T(".status.plugin_missing"), "MappingTheRealm"));
+        return true;
     }
 
     public void Toggle()
     {
         bool turningOn = !context.IsIllegalMode;
+        if (turningOn && MissingMappingTheRealm())
+        {
+            return;
+        }
+
         if (turningOn)
         {
             modeGuard.EnsureExclusive(AutomationMode.IllegalMode);
@@ -181,6 +194,11 @@ public class Automator
     public void TogglePotsAndTreasure()
     {
         bool turningOn = !context.IsPotsAndTreasure;
+        if (turningOn && MissingMappingTheRealm())
+        {
+            return;
+        }
+
         if (turningOn && (context.IsIllegalMode || context.IsCompletionist))
         {
             StopAutomation();
@@ -202,6 +220,11 @@ public class Automator
     public void ToggleCompletionist()
     {
         bool turningOn = !context.IsCompletionist;
+        if (turningOn && MissingMappingTheRealm())
+        {
+            return;
+        }
+
         if (turningOn)
         {
             modeGuard.EnsureExclusive(AutomationMode.Completionist);
@@ -274,67 +297,6 @@ public class Automator
         TryStartPotChestFarm(new FateId((ushort)source.Id));
     }
 
-    public void RefreshPathfinding()
-    {
-        if (!IsActive || SuspendedForTreasure || SuspendedForShopping)
-        {
-            return;
-        }
-
-        logger.Debug("Refreshing pathfinding from current position");
-        memory.Forget<NavigationInterruptedMemory>();
-        IllegalModeActivityWork.ForgetTravelLatches(memory, includePotChests: true);
-        SoftStopPathfinding();
-
-        if (!memory.TryRemember<GoalMemory>(out GoalMemory _))
-        {
-            BocchiChat.Print(chat, uiConfig, translator.T(".automation.automator.pathfinding_refreshed_no_goal"));
-            return;
-        }
-
-        BocchiChat.Print(chat, uiConfig, translator.T(".automation.automator.pathfinding_refreshed"));
-    }
-
-    public void RebuildPathMap()
-    {
-        IZone zone = zones.GetZone();
-        if (!zone.IsOccultCrescentZone())
-        {
-            BocchiChat.Print(chat, uiConfig, translator.T(".automation.automator.path_map_rebuild_wrong_zone"));
-            return;
-        }
-
-        logger.Info("Rebuilding zone path map for territory {Territory}", zone.TerritoryType);
-        zone.InvalidateGraph("manual rebuild");
-
-        if (IsActive)
-        {
-            memory.Forget<NavigationInterruptedMemory>();
-            IllegalModeActivityWork.ForgetTravelLatches(memory, includePotChests: true);
-            SoftStopPathfinding();
-            memory.Forget<GoalPathStepMemory>();
-        }
-
-        _ = zone.GetGraph().ContinueWith(
-            task =>
-            {
-                if (task.IsFaulted)
-                {
-                    logger.Warning(task.Exception, "Path map rebuild failed");
-                }
-                else
-                {
-                    logger.Info(
-                        "Path map ready for territory {Territory} ({Source})",
-                        zone.TerritoryType,
-                        zone.GraphSource);
-                }
-            },
-            TaskScheduler.Default);
-
-        BocchiChat.Print(chat, uiConfig, translator.T(".automation.automator.path_map_rebuilding"));
-    }
-
     public void Render()
     {
         if (!IsActive || SuspendedForTreasure || SuspendedForShopping)
@@ -347,7 +309,7 @@ public class Automator
 
     public void Update()
     {
-        // Tracked while off too, so starting Illegal Mode by hand inside the tower is not undone.
+        // Must also run while off, or Illegal Mode started by hand inside the tower is switched off again.
         bool insideTower = forkedTower.IsInsideTower();
         bool justEnteredTower = insideTower && !wasInsideForkedTower;
         wasInsideForkedTower = insideTower;
@@ -403,6 +365,7 @@ public class Automator
             SetSuspendedForTreasure(false);
         }
 
+        autoRotation.RetryPrepare();
         autoRotation.Tick();
 
         if (memory.TryRemember<NavigationInterruptedMemory>(out NavigationInterruptedMemory _))
@@ -419,8 +382,7 @@ public class Automator
         {
             if (!validator.Validate(goal.Goal))
             {
-                // Only if we actually took part — a pot FATE dropped en route (progress skip) has no
-                // Cache Me to wait for, and idling for it parks us among high-level mobs.
+                // Only after taking part in the FATE; otherwise it waits among high-level mobs for a buff that never comes.
                 if (goal.Goal.GoalType is FateGoal fateGoal
                     && memory.TryRemember<CommittedFateMemory>(out CommittedFateMemory committed)
                     && committed.IsFor(fateGoal.id))
@@ -594,7 +556,6 @@ public class Automator
         SuspendedForShopping = false;
         memory.Wipe();
         manager.CancelAll();
-        AethernetTeleport.AbortIfBusy(lifestream);
         pathfinder.Stop();
         vnav.Stop();
         if (stateMachine != null)
@@ -681,7 +642,7 @@ public class Automator
         }
 
         List<Vector3> positions = primaryPads.Select(chest => chest.Position).ToList();
-        if (context.IsPotsAndTreasure || potsConfig.ShouldFarmRerollPotChests)
+        if (context.IsPotsAndTreasure || automatorConfig.ShouldFarmRerollPotChests)
         {
             positions.AddRange(potChests.GetRerollPads(zone).Select(chest => chest.Position));
         }

@@ -5,24 +5,34 @@ namespace BOCCHI.Common.Data.SupportJobs;
 
 public static class PhantomJobChangeGate
 {
-    private static readonly TimeSpan PostCombatSettle = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan PostCombatSettle = TimeSpan.FromSeconds(5);
+
+    internal static Func<DateTimeOffset> Now = () => DateTimeOffset.UtcNow;
 
     private static bool wasInCombat;
 
     private static DateTimeOffset combatClearedUtc = DateTimeOffset.MinValue;
 
-    public static bool IsBlocked(ICondition conditions)
+    public static void NoteCombatEnded() => combatClearedUtc = Now();
+
+    // Must run every frame, or it misses the moment combat ends.
+    public static void Track(bool inCombat)
     {
-        bool inCombat = conditions[ConditionFlag.InCombat];
         if (wasInCombat && !inCombat)
         {
-            combatClearedUtc = DateTimeOffset.UtcNow;
+            combatClearedUtc = Now();
         }
 
         wasInCombat = inCombat;
+    }
+
+    public static bool IsBlocked(ICondition conditions)
+    {
+        bool inCombat = conditions[ConditionFlag.InCombat];
+        Track(inCombat);
 
         if (inCombat
-            || DateTimeOffset.UtcNow - combatClearedUtc < PostCombatSettle
+            || Now() - combatClearedUtc < PostCombatSettle
             || conditions[ConditionFlag.BetweenAreas]
             || conditions[ConditionFlag.BetweenAreas51]
             || conditions[ConditionFlag.Casting]

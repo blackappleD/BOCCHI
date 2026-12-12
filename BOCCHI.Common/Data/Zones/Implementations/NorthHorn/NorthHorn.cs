@@ -1,22 +1,15 @@
 using BOCCHI.Common.Data.Aethernet;
-using BOCCHI.Common.Data.Zones.Graph;
-using BOCCHI.Common.Data.Zones.Graph.Factory;
-using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
-using Ocelot.Services.Logger;
-using Ocelot.Services.Pathfinding;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using System.Numerics;
 
 namespace BOCCHI.Common.Data.Zones.Implementations.NorthHorn;
 
 public class NorthHorn
 (
-    IObjectTable objects,
-    IDalamudPluginInterface plugin,
-    IGraphFactory graphs,
-    IPathfinder pathfinder,
-    ILogger logger
-) : BaseZone(objects, plugin, graphs, pathfinder, logger, ZoneId.NorthHorn)
+    IObjectTable objects
+) : BaseZone(objects, ZoneId.NorthHorn)
 {
     private static readonly AethernetData BaseCamp = new()
     {
@@ -104,28 +97,44 @@ public class NorthHorn
 
     protected override ushort GetForkedTowerEventId() => 64;
 
+    public override bool IsInForkedTower() => base.IsInForkedTower() || IsInForkedTowerExtreme();
+
+    public override bool IsInForkedTowerWithTraps() => IsInForkedTowerExtreme();
+
+    private static unsafe bool IsInForkedTowerExtreme()
+    {
+        DynamicEventContainer* dec = DynamicEventContainer.GetInstance();
+        if (dec != null && dec->CurrentEventId == 65)
+        {
+            return true;
+        }
+
+        GameMain* gameMain = GameMain.Instance();
+        return gameMain != null && gameMain->CurrentContentFinderConditionId == 1114;
+    }
+
     // Forked Tower: Magic aetherial node (DynamicEvent 64 position / planmap MapRange).
     protected override Vector3? GetForkedTowerEntrance() => new Vector3(-320f, 11f, 422f);
 
     public override List<ActivityData> GetNormalFateData() =>
     [
-        new(2081, new(-440f, 47.02659f, -790f), PreferredAethernetId: MolderingOutskirts.Id), // A Rotten Affair
+        new(2081, new(-440f, 47.02659f, -790f)), // A Rotten Affair
         new(2078, new(-402.0002f, 29.76808f, -252.9997f)), // Allure of the Occult
-        new(2075, new(510f, 16.76658f, -29.99999f), PreferredAethernetId: TheCrownOfKarnak.Id), // Eye to Eye (not Unhallowed — water gap)
+        new(2075, new(510f, 16.76658f, -29.99999f)), // Eye to Eye
         new(2082, new(-855.7433f, 70.67716f, 482.1518f)), // Gale-force Encounter
         new(2079, new(-170f, 30f, -500f)), // Inconstant Gardener
         new(2074, new(724f, 70f, 220f)), // Raging Thrall
-        new(2083, new(-661.0049f, 87f, -54.00021f), PreferredAethernetId: MolderingOutskirts.Id), // Scale Model
+        new(2083, new(-661.0049f, 87f, -54.00021f)), // Scale Model
         new(2076, new(95f, 10f, 470f)), // Shoreline Showdown
         new(2080, new(-90f, 67.47852f, 865.9999f)), // Territorial Dispute
         new(2084, new(140f, 37f, -708f)), // Thunderregnum
-        new(2077, new(330f, 0f, -250f), PreferredAethernetId: SinkingSanctuary.Id) // Waved Away
+        new(2077, new(330f, 0f, -250f)) // Waved Away
     ];
 
     public override List<ActivityData> GetPotFateData() =>
     [
-        new(2072, new(233f, 7.729229f, -470f), PreferredAethernetId: SinkingSanctuary.Id), // Daylight Pottery (North)
-        new(2073, new(-505.2822f, 53.14409f, 244.041f), PreferredAethernetId: SuspendedMasonry.Id) // In a Pot of Bother (South)
+        new(2072, new(233f, 7.729229f, -470f)), // Daylight Pottery (North)
+        new(2073, new(-505.2822f, 53.14409f, 244.041f)) // In a Pot of Bother (South)
     ];
 
     // Staging + AreaShape. Registration size/centre come from live LGB MapRange, not these rows.
@@ -139,10 +148,10 @@ public class NorthHorn
         new(57, new(224f, 52f, -860f), AreaShape: ActivityAreaShape.Square), // Dark Artistry
         new(50, new(-215f, 18f, -65f)), // Doubled Trouble
         new(58, new(-390f, 68f, 700f)), // Familiar Tactics
-        new(52, new(659f, 132f, 659f), PreferredAethernetId: TheCrownOfKarnak.Id), // Forbidden Folios
+        new(52, new(659f, 132f, 659f)), // Forbidden Folios
         new(54, new(765f, 70f, 0f)), // Imbalanced Diet
         // Circle (LGB TriggerBoxShape can report box for this one).
-        new(61, new(-150f, 70f, -860f), PreferredAethernetId: MolderingOutskirts.Id), // Lost on the Wind
+        new(61, new(-150f, 70f, -860f)), // Lost on the Wind
         new(49, new(-870f, 20f, -560f)), // Many Mouths to Feed
         new(51, new(-519f, 48f, -641f)), // Quarried Away
         new(60, new(152f, 70f, 716f)), // Tiny Terror
@@ -155,7 +164,7 @@ public class NorthHorn
     public override List<Vector3> GetAuthoredKnowledgeCrystalCenters() =>
     [
         // Forked Tower: Magic — first knowledge crystal (manual buff inside the tower).
-        new(-893f, 780f, -981.803f),
+        new(-893f, -981.803f, 780f),
     ];
 
     public override TreasureRoutePolicy GetTreasureRoutePolicy() =>
@@ -276,7 +285,7 @@ public class NorthHorn
                 2073, [
                     new(new(-113.4943f, 5.0879984f, -74.15943f), 99),
                     new(new(-960f, 48f, -425.8f), 99),
-                    // Map ~4.8, 10.1 (was ~4.8, 9.7 / <-834, -587.4>; Eureka Linker ~4.7, 9.7)
+                    // Map ~4.8, 10.1
                     new(new(-834f, 18.913685f, -569f), 99),
                     new(new(-853.493f, 58f, -323.8983f), 99),
                     new(new(-586.3f, 47.81013f, -715.2f), 99),
@@ -302,15 +311,14 @@ public class NorthHorn
                     new(new(47.6f, 3.8843424f, -218.3f), 99),
                     new(new(-269.6122f, 107.93719f, 875.6997f), 99),
                     new(new(-15.89468f, 4.0000005f, -20.29277f), 99),
-                    // Map ~6.1, 11.4 (was ~6.5, 11.6 / <-747.4, -492.1>; Eureka Linker)
+                    // Map ~6.1, 11.4
                     new(new(-769.25f, 28.97f, -504.51f), 99),
-                    // Map ~15.3, 21.5 — next to carrot #1; EurekaTracker counter 74. Missing from
-                    // earlier lists so the farm swept nearby pads and never walked here.
+                    // Map ~15.3, 21.5, next to carrot 1
                     new(new(-259.6f, 3.6823246f, 56.9f), 99),
-                    // Map ~16.8, 22.3 — old Y≈3–6 points were off-mesh and stuck the farm (#176).
+                    // Map ~16.8, 22.3; lower points here are off-mesh
                     new(new(-184f, 53.15f, 91f), 99),
                     new(new(-172.6f, 53.15f, 103.2f), 99),
-                    // Map ~5.9, 35.2 — high island (Linker ~4.6, 36.3 is a different pad, already in reroll).
+                    // Map ~5.9, 35.2, high island
                     new(new(-779f, 160f, 686f), 99),
                 ]
             }
@@ -331,7 +339,7 @@ public class NorthHorn
         new(new(-585f, 160f, 842f), 99),
         new(new(-656.9f, 23.036425f, -799.3f), 99),
         new(new(-839.9977f, 160f, 740f), 99),
-        // Map ~5.9, 35.2 — high-island 2nd-chance pad (Linker listed the neighbor at ~4.6, 36.3).
+        // Map ~5.9, 35.2, high-island second-chance pad
         new(new(-779f, 160f, 686f), 99),
         new(new(-487.8f, 48.000015f, -953.2f), 99),
         new(new(-603f, 32f, -869f), 99),
@@ -347,7 +355,7 @@ public class NorthHorn
         // Keep in sync with BOCCHI.Treasure/Data/NorthHorn/carrot_locations.json (worker-accepted).
         new(1, new(-258.7481f, 3.588304f, 53.59217f), 40),
         new(2, new(-254f, 54.388798f, -739f), 27),
-        new(3, new(-581f, 160f, 791f), 41),
+        new(3, new(-580.706f, 160.923f, 794.941f), 41),
         new(4, new(287.2872f, 142.99992f, -366.9024f), 26),
         new(5, new(756.858f, 68.92707f, -79.33746f), 24),
         new(6, new(-847.9f, 114f, 196.6f), 34),

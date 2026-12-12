@@ -1,12 +1,12 @@
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Automator;
 using BOCCHI.Buff;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Config.Fields;
 using BOCCHI.Common.Config.Renderers;
-using BOCCHI.Common.Data.Aethernet;
+using BOCCHI.Common.Data.Mobs;
 using BOCCHI.Common.Data.SupportJobs;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph.Factory;
 using BOCCHI.Common.Data.Zones.Implementations.NorthHorn;
 using BOCCHI.Common.Data.Zones.Implementations.SouthHorn;
 using BOCCHI.Common.Ipc.EurekaLinker;
@@ -51,13 +51,12 @@ using BOCCHI.Services.Logging;
 using BOCCHI.Common.Services.Logging;
 using BOCCHI.Debug;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Ocelot.Lifecycle;
 
 namespace BOCCHI;
 
-public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : OcelotPlugin(plugin, logger)
+public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : OcelotPlugin(plugin)
 {
-    // Avoid CS9107: primary-ctor params are also passed to the base ctor.
+    // Copies, because using the constructor parameters directly gives warning CS9107.
     private readonly IPluginLog logger = logger;
     private readonly IDalamudPluginInterface plugin = plugin;
 
@@ -90,17 +89,17 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         services.AddSingleton<IMainWindowTitleBarContributor, IllegalModeTitleBarContributor>();
         services.AddSingleton<IMainWindowTitleBarContributor, LogsTitleBarContributor>();
         services.AddSingleton<IMainWindowTitleBarContributor, KofiTitleBarContributor>();
+        services.AddSingleton<IMainWindowTitleBarContributor, MinimizeTitleBarContributor>();
         services.AddSingleton<IFieldRenderer<MobMultiSelectAttribute>, MobMultiSelectRenderer>();
         services.AddSingleton<IFieldRenderer<DisabledFateIdsAttribute>, DisabledFateIdsRenderer>();
         services.AddSingleton<IFieldRenderer<DisabledCriticalEncounterIdsAttribute>, DisabledCriticalEncounterIdsRenderer>();
-        services.AddSingleton<IFieldRenderer<MountSelectAttribute>, MountSelectRenderer>();
         services.AddSingleton<IFieldRenderer<PluginDependencyStatusAttribute>, PluginDependencyStatusRenderer>();
         services.AddSingleton<DependencyPluginInstaller>();
         services.AddSingleton<IFieldRenderer<LogsViewerAttribute>, LogsViewerRenderer>();
         services.AddSingleton<IMp3SoundPlayer, Mp3SoundPlayer>();
         services.AddSingleton<IFieldRenderer<Mp3SoundSelectAttribute>, Mp3SoundSelectRenderer>();
         services.AddSingleton<UILanguageDisplay>();
-        services.AddSingleton<NoOpFilter<UILanguage>>();
+        services.AddSingleton<UILanguageFilter>();
         services.AddSingleton<CombatAutorotationDisplay>();
         services.AddSingleton<CombatAutorotationFilter>();
         services.AddSingleton<AutoRepairMethodDisplay>();
@@ -125,7 +124,7 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
 
         services.AddSingleton<IBocchiLogBuffer, BocchiLogBuffer>();
         services.AddSingleton<IBocchiLogDiagnostics, BocchiLogDiagnostics>();
-        services.AddSingleton<IBocchiLogClipboard, BocchiLogClipboard>();
+        services.AddSingleton<IBocchiReport, BocchiReport>();
         services.AddSingleton<BocchiLogsPanel>();
         services.AddSingleton<LogsWindow>();
         services.AddSingleton<ILogsWindow>(sp => sp.GetRequiredService<LogsWindow>());
@@ -139,22 +138,21 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
 
         services.AddSingleton<ISupportJobFactory, SupportJobFactory>();
         services.AddSingleton<ISupportJobChanger, SupportJobChanger>();
+        services.AddSingleton<PhantomJobCombatTracker>();
 
         services.AddZones()
             .AddZone<SouthHorn>()
             .AddZone<NorthHorn>();
 
-        services.AddSingleton<IGraphFactory, GraphFactory>();
-
         services.AddSingleton<CriticalEncounterGeometry>();
         services.AddSingleton<IActivityNavigation, ActivityNavigation>();
+        services.AddSingleton<MappingTheRealmTrips>();
         services.AddSingleton<IFieldNoteTracker, FieldNoteTracker>();
 
         services.AddSingleton<UnmountStep>();
         services.AddSingleton<RepairStep>();
         services.AddSingleton<NpcRepairStep>();
         services.AddSingleton<IRepairService, RepairService>();
-        services.AddSingleton<AethernetTeleportChain>();
         services.AddSingleton<IKnightshopperIpc, KnightshopperIpc>();
         services.AddSingleton<IGatherBuddyIpc, GatherBuddyIpc>();
         services.AddSingleton<IShoppingBackend, GatherBuddyShoppingBackend>();
@@ -189,14 +187,11 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
     private static void BootstrapConfiguration(IServiceCollection services, IDalamudPluginInterface plugin, IPluginLog logger)
     {
         ConfigMigrator migrator = new(plugin, logger);
-        if (migrator.ShouldMigrate())
-        {
-            migrator.Migrate();
-        }
+        bool migrated = !migrator.ShouldMigrate() || migrator.Migrate();
 
         migrator.PruneBackups();
 
-        Configuration cfg = plugin.GetPluginConfig() as Configuration ?? new Configuration();
+        Configuration cfg = LoadConfiguration(plugin, logger, migrated);
         EnsureAutoConfigInstances(cfg);
         EnsureConfigDefaults(cfg);
         SanitizeCombatAutorotation(cfg.AutomatorConfig, plugin, logger);
@@ -204,8 +199,8 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         if (cfg.AutomatorConfig.StopAfterReturn)
         {
             logger.Info(
-                "Illegal Mode: Stop after return and teleport is ON — after Return/aetheryte BOCCHI mounts and pauses so you can walk the rest "
-                + "(Illegal Mode → Stop after return and teleport). Toggle Illegal Mode to resume, or turn the option off.");
+                "Illegal Mode: Stop after Return is ON — after Return BOCCHI mounts and pauses so you can walk the rest "
+                + "(Illegal Mode → Stop after Return). Toggle Illegal Mode to resume, or turn the option off.");
         }
 
         services.AddSingleton(cfg);
@@ -257,6 +252,27 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         SanitizeTreasureConfig(cfg.TreasureConfig);
         SanitizeBuffConfig(cfg.BuffConfig);
         SanitizeShoppingConfig(cfg.ShoppingConfig);
+        MobData.ReplaceLegacyMobs(cfg.MobFarmerConfig.Mobs);
+    }
+
+    private static Configuration LoadConfiguration(IDalamudPluginInterface plugin, IPluginLog logger, bool migrated)
+    {
+        // Don't load a half-migrated file; start clean, the old one is backed up.
+        if (!migrated)
+        {
+            logger.Error("Settings could not be updated to this version; starting from defaults (your old settings are in the backup)");
+            return new Configuration();
+        }
+
+        try
+        {
+            return plugin.GetPluginConfig() as Configuration ?? new Configuration();
+        }
+        catch (Exception ex)
+        {
+            logger.Error(ex, "Settings file could not be read; starting from defaults");
+            return new Configuration();
+        }
     }
 
     private static void SanitizeCombatAutorotation(
@@ -264,44 +280,30 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         IDalamudPluginInterface plugin,
         IPluginLog logger)
     {
-        string? required = automator.CombatAutorotation switch
-        {
-            CombatAutorotation.WrathCombo => "WrathCombo",
-            CombatAutorotation.RotationSolverReborn => CombatPluginPresence.RotationSolver,
-            CombatAutorotation.BossMod => "BossMod",
-            CombatAutorotation.BossModReborn => "BossModReborn",
-            _ => null,
-        };
+        string? required = automator.CombatAutorotation.RequiredPlugin();
 
         if (required == null || plugin.InstalledPlugins.Any(p => p.InternalName == required))
         {
             return;
         }
 
+        // Plugins may still be loading at game start; keep the choice, a mode checks the plugin again when it starts.
         logger.Info(
-            "Illegal Mode combat was set to {Backend}, but {Plugin} is not installed — falling back to None.",
+            "Illegal Mode combat is set to {Backend}, but {Plugin} is not loaded yet",
             automator.CombatAutorotation,
             required);
-        automator.CombatAutorotation = CombatAutorotation.None;
     }
 
     private static void SanitizeAutomatorConfig(AutomatorConfig automator)
     {
-        automator.MaxRemoteIdleTimeSeconds = Math.Clamp(automator.MaxRemoteIdleTimeSeconds, 2, 60);
-        automator.MaxBaseTeleportDelaySeconds = Math.Clamp(automator.MaxBaseTeleportDelaySeconds, 0, 60);
-        automator.TreasureSightRecastIntervalSeconds =
-            Math.Clamp(automator.TreasureSightRecastIntervalSeconds, 60, 600);
-        automator.LeaveFateTravelForCeSeconds = Math.Clamp(automator.LeaveFateTravelForCeSeconds, 0, 180);
         automator.AutoRepairThreshold = Math.Clamp(automator.AutoRepairThreshold, 1, 99);
     }
 
     private static void SanitizeTreasureConfig(TreasureConfig treasure)
     {
-        treasure.TreasureSightEveryNLocations = Math.Clamp(treasure.TreasureSightEveryNLocations, 1, 50);
         treasure.HuntMaxLevel = Math.Clamp(treasure.HuntMaxLevel, 1, 50);
         treasure.HuntMinBronzePercent = Math.Clamp(treasure.HuntMinBronzePercent, 0, 100);
         treasure.HuntMinSilverPercent = Math.Clamp(treasure.HuntMinSilverPercent, 0, 100);
-        treasure.EmptyPadTrustDistance = Math.Clamp(treasure.EmptyPadTrustDistance, 10f, 60f);
     }
 
     private static void SanitizeBuffConfig(BuffConfig buff)

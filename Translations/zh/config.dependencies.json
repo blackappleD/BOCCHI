@@ -33,7 +33,8 @@
       "already_installed": "{plugin} 已安装。",
       "install_failed": "无法安装 {plugin}，请在插件安装器或 /xllog 中查看详情。",
       "leftover_removed": "已清理 {plugin} 的残留文件并完成安装。",
-      "leftover_in_use": "无法安装 {plugin}：残留文件「{path}」正被占用。请关闭游戏或删除该文件夹后重试。"
+      "leftover_in_use": "无法安装 {plugin}：残留文件「{path}」正被占用。请关闭游戏或删除该文件夹后重试。",
+      "vnavmesh_name": "寻路 (vnavmesh)"
     }
   }
 }

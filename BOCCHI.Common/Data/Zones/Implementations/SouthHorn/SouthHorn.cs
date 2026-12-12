@@ -1,26 +1,17 @@
 using BOCCHI.Common.Data.Aethernet;
-using BOCCHI.Common.Data.Zones.Graph;
-using BOCCHI.Common.Data.Zones.Graph.Factory;
-using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
-using Ocelot.Services.Logger;
-using Ocelot.Services.Pathfinding;
 using System.Numerics;
 
 namespace BOCCHI.Common.Data.Zones.Implementations.SouthHorn;
 
 public class SouthHorn
 (
-    IObjectTable objects,
-    IDalamudPluginInterface plugin,
-    IGraphFactory graphs,
-    IPathfinder pathfinder,
-    ILogger logger
-) : BaseZone(objects, plugin, graphs, pathfinder, logger, ZoneId.SouthHorn)
+    IObjectTable objects
+) : BaseZone(objects, ZoneId.SouthHorn)
 {
     private static readonly AethernetData BaseCamp = new()
     {
-        // PlaceName 4927 = Expedition Base Camp (Lifestream / SubArea); 4944 is a duplicate row.
+        // PlaceName 4927; 4944 is a duplicate row.
         Id = 4927,
         BaseId = 2014664,
         Position = new(830.75f, 72.98f, -695.98f),
@@ -30,11 +21,10 @@ public class SouthHorn
 
     private static readonly AethernetData TheWanderersHaven = new()
     {
-        // PlaceName 4928 matches Lifestream; 4936 is a duplicate Singular row.
+        // PlaceName 4928; 4936 is a duplicate row.
         Id = 4928,
         BaseId = 2014665,
         Position = new(-173.02f, 8.19f, -611.14f),
-        // Keep Dest near crystal; approach stops at body + 2y past the edge for Lifestream.
         Destination = new(-170.74f, 6.5f, -610.13f),
         DeadRadius = 3.2f
     };
@@ -44,7 +34,6 @@ public class SouthHorn
         Id = 4929,
         BaseId = 2014666,
         Position = new(-358.14f, 101.98f, -120.96f),
-        // Old Dest was ~3.55y out — just past Lifestream range.
         Destination = new(-355.65f, 100f, -120.78f),
         DeadRadius = 3.2f
     };
@@ -60,7 +49,8 @@ public class SouthHorn
 
     private static readonly AethernetData Stonemarsh = new()
     {
-        Id = 4942,
+        // PlaceName 4947; 4942 is the area, not the shard.
+        Id = 4947,
         BaseId = 2014744,
         Position = new(-384.12f, 99.20f, 281.42f),
         Destination = new(-384f, 97.2f, 278.1f),
@@ -104,9 +94,9 @@ public class SouthHorn
         new(1962, new(162f, 56f, 676f)), // "Rough Waters"
         new(1963, new(373.20f, 70f, 486f)), // "The Golden Guardian"
         new(1964, new(-226.10f, 116.38f, 254f)), // "King of the Crescent"
-        new(1965, new(-548.50f, 3f, -595f), PreferredAethernetId: TheWanderersHaven.Id), // "The Winged Terror"
+        new(1965, new(-548.50f, 3f, -595f)), // "The Winged Terror"
         new(1966, new(-223.10f, 107f, 36f)), // "An Unending Duty"
-        new(1967, new(-48.10f, 111.76f, -320f), PreferredAethernetId: CrystallizedCaverns.Id), // "Brain Drain"
+        new(1967, new(-48.10f, 111.76f, -320f)), // "Brain Drain"
         new(1968, new(-370f, 75f, 650f)), // "A Delicate Balance"
         new(1969, new(-589.10f, 96.50f, 333f)), // "Sworn to Soil"
         new(1970, new(-71f, 71.31f, 557f)), // "A Prying Eye"
@@ -116,33 +106,31 @@ public class SouthHorn
 
     public override List<ActivityData> GetPotFateData() =>
     [
-        new(1976, new(200f, 111.73f, -215f), PreferredAethernetId: Eldergrowth.Id), // "Persistent Pots" (North)
-        new(1977, new(-481f, 75f, 528f), PreferredAethernetId: Stonemarsh.Id) // "Pleading Pots" (South)
+        new(1976, new(200f, 111.73f, -215f)), // "Persistent Pots" (North)
+        new(1977, new(-481f, 75f, 528f)) // "Pleading Pots" (South)
     ];
 
     // Staging + AreaShape. Registration size/centre come from live LGB MapRange, not these rows.
     public override List<ActivityData> GetCriticalEncounterData() =>
     [
-        new(33, new(300.109f, 70f, 730.029f), PreferredAethernetId: Eldergrowth.Id), // "Scourge of the Mind"
-        new(34, new(449.613f, 65f, 356.86f), PreferredAethernetId: Eldergrowth.Id,
+        new(33, new(300.109f, 70f, 730.029f)), // "Scourge of the Mind"
+        new(34, new(449.613f, 65f, 356.86f),
             AreaShape: ActivityAreaShape.Square), // "The Black Regiment"
-        new(35, new(619.864f, 79f, 799.882f), PreferredAethernetId: Eldergrowth.Id), // "The Unbridled"
-        new(36, new(680.95f, 74f, 533.939f), PreferredAethernetId: Eldergrowth.Id), // "Crawling Death"
-        new(37, new(-340.067f, 75f, 800.32f), PreferredAethernetId: Stonemarsh.Id), // "Calamity Bound"
-        new(38, new(-413.775f, 92f, 74.884f), PreferredAethernetId: CrystallizedCaverns.Id), // "Trial by Claw"
-        new(39, new(-799.895f, 44f, 245.027f), PreferredAethernetId: Stonemarsh.Id), // "From Times Bygone"
-        new(40, new(679.954f, 96f, -279.855f), PreferredAethernetId: BaseCamp.Id), // "Company of Stone"
-        new(41, new(-117.227f, 1f, -849.941f), PreferredAethernetId: TheWanderersHaven.Id), // "Shark Attack"
-        // BaseCamp: Lost Citadel approach. Eldergrowth walks around the citadel exterior.
-        new(42, new(635.981f, 108f, -53.95f), PreferredAethernetId: BaseCamp.Id), // "On the Hunt"
-        new(43, new(-351.222f, 5f, -607.909f), PreferredAethernetId: TheWanderersHaven.Id), // "With Extreme Prejudice"
-        new(44, new(460.949f, 97f, -362.86f), PreferredAethernetId: BaseCamp.Id), // "Noise Complaint"
-        new(45, new(71.964f, 20f, -544.904f), PreferredAethernetId: TheWanderersHaven.Id), // "Cursed Concern"
-        // Eternal Watch — stand on the platform (Y~122). Y~1.22 is under the mesh (poly 0) and
-        // made Illegal Mode cancel/replan forever when the elevated MapRange (~560y) was rejected.
-        new(46, new(860.536f, 122f, 169.893f), PreferredAethernetId: Eldergrowth.Id,
+        new(35, new(619.864f, 79f, 799.882f)), // "The Unbridled"
+        new(36, new(680.95f, 74f, 533.939f)), // "Crawling Death"
+        new(37, new(-340.067f, 75f, 800.32f)), // "Calamity Bound"
+        new(38, new(-413.775f, 92f, 74.884f)), // "Trial by Claw"
+        new(39, new(-799.895f, 44f, 245.027f)), // "From Times Bygone"
+        new(40, new(679.954f, 96f, -279.855f)), // "Company of Stone"
+        new(41, new(-117.227f, 1f, -849.941f)), // "Shark Attack"
+        new(42, new(635.981f, 108f, -53.95f)), // "On the Hunt"
+        new(43, new(-351.222f, 5f, -607.909f)), // "With Extreme Prejudice"
+        new(44, new(460.949f, 97f, -362.86f)), // "Noise Complaint"
+        new(45, new(71.964f, 20f, -544.904f)), // "Cursed Concern"
+        // Eternal Watch: stand on the platform (Y 122). Ground level is under the mesh and made Illegal Mode plan forever.
+        new(46, new(860.536f, 122f, 169.893f),
             StandRadius: 8f, CombatRadius: 28f),
-        new(47, new(-570.087f, 97f, -160.04f), PreferredAethernetId: CrystallizedCaverns.Id) // "Flame of Dusk"
+        new(47, new(-570.087f, 97f, -160.04f)) // "Flame of Dusk"
     ];
 
     public override BuffZone? GetBuffZone() =>
@@ -225,7 +213,7 @@ public class SouthHorn
         new(1853, 21, new(835.111f, 70.000f, 699.122f)),
         new(1854, 10, new(8.987f, 103.224f, 426.993f)),
         new(1855, 11, new(-256.855f, 121.000f, 125.078f)),
-        new(1856, 11) // no bake position
+        new(1856, 11, new(-343.160f, 52.353f, -382.132f))
     ];
 
 
@@ -278,7 +266,7 @@ public class SouthHorn
                     new(new(825.9521f, 70f, 772.4054f), 99),
                     new(new(-836.7586f, 106.999985f, 597.2944f), 99),
                     new(new(67.45271f, 69.477974f, 745.8658f), 99),
-                    new(new(45.0f, 111.56f, -225.0f), 99), // 22.4, 17.0 tree/house (#208)
+                    new(new(45.0f, 111.56f, -225.0f), 99), // 22.4, 17.0 tree/house
                     new(new(301.8741f, 103.784424f, 70.59854f), 99),
                     new(new(-38.97946f, 102.073296f, -175.4589f), 99),
                     new(new(-60.72729f, 69.687035f, 828.4997f), 99),

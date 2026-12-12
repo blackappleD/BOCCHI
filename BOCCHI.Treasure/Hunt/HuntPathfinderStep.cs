@@ -3,9 +3,7 @@ namespace BOCCHI.Treasure.Hunt;
 public enum HuntPathfinderStepType
 {
     WalkToNode,
-    ReturnToBaseCamp,
-    WalkToAethernet,
-    TeleportToAethernet
+    ReturnToBaseCamp
 }
 
 public enum HuntPathfinderState
@@ -19,12 +17,12 @@ public enum HuntPathfinderState
 
 public enum HuntAethernet : uint
 {
-    // South Horn — PlaceNameIds must match Lifestream / zone aethernet data
+    // South Horn
     BaseCamp = 4927,
     TheWanderersHaven = 4928,
     CrystallizedCaverns = 4929,
     Eldergrowth = 4930,
-    Stonemarsh = 4942,
+    Stonemarsh = 4947,
 
     // North Horn
     NorthHornBaseCamp = 5571,
@@ -47,20 +45,6 @@ public class HuntPathfinderStep
         {
             Type = HuntPathfinderStepType.WalkToNode,
             NodeId = id
-        };
-
-    public static HuntPathfinderStep WalkToAethernet(HuntAethernet aethernet) =>
-        new()
-        {
-            Type = HuntPathfinderStepType.WalkToAethernet,
-            Aethernet = aethernet
-        };
-
-    public static HuntPathfinderStep TeleportToAethernet(HuntAethernet aethernet) =>
-        new()
-        {
-            Type = HuntPathfinderStepType.TeleportToAethernet,
-            Aethernet = aethernet
         };
 
     public static HuntPathfinderStep ReturnToBaseCamp() =>

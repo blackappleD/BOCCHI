@@ -1,4 +1,5 @@
 using BOCCHI.Common.Config.Fields;
+using Dalamud.Interface;
 using Newtonsoft.Json;
 using Ocelot.Config;
 using Ocelot.Config.Fields;
@@ -6,7 +7,7 @@ using Ocelot.Config.Fields;
 namespace BOCCHI.Common.Config;
 
 [Serializable]
-[ConfigGroup("automation", GroupOrder = 0, Order = 0)]
+[ConfigGroup("automation", GroupOrder = 0, Order = 0, Icon = FontAwesomeIcon.SlidersH)]
 public class AutomatorConfig : IAutoConfig
 {
     [Checkbox(Order = 0, Section = "activities")]
@@ -18,14 +19,17 @@ public class AutomatorConfig : IAutoConfig
     [Checkbox(Order = 2, Section = "activities")]
     public bool ShouldFarmPotChests { get; set; } = false;
 
+    [Checkbox(Order = 2, Section = "activities")]
+    public bool ShouldFarmRerollPotChests { get; set; } = true;
+
     [Checkbox(Order = 3, Section = "activities")]
     public bool ShouldPrepositionToPots { get; set; } = true;
 
     [Checkbox(Order = 4, Section = "activities")]
     public bool ShouldDoCriticalEncounters { get; set; } = true;
 
-    [IntRange(0, 180, Order = 5, Section = "activities")]
-    public int LeaveFateTravelForCeSeconds { get; set; } = 90;
+    [JsonIgnore]
+    public int LeaveFateTravelForCeSeconds => 90;
 
     [Checkbox(Order = 6, Indent = 1, Section = "activities")]
     public bool LeaveEngagedFateForCriticalEncounter { get; set; } = false;
@@ -39,7 +43,7 @@ public class AutomatorConfig : IAutoConfig
 
     public bool UsesWrathCombo => CombatAutorotation == CombatAutorotation.WrathCombo;
 
-    [BossModPresetOptions(Order = 8, Indent = 1, Section = "combat")]
+    [BossModPresetOptions(Order = 7, Section = "combat")]
     public bool UpdateBossModPresetsAutomatically { get; set; } = false;
 
     public bool BossModMaxDistanceByRole { get; set; } = true;
@@ -66,7 +70,7 @@ public class AutomatorConfig : IAutoConfig
     [Checkbox(Order = 9, Section = "travel")]
     public bool StopAfterReturn { get; set; } = false;
 
-    [Checkbox(Order = 10, Section = "jobs")]
+    [Checkbox(Order = 6, Section = "activities")]
     public bool PhantomJobsLevelingMode { get; set; } = false;
 
     /// <summary>
@@ -161,11 +165,11 @@ public class AutomatorConfig : IAutoConfig
     public bool UsesTreasureSightInterval =>
         UsesFullAutoTreasureHunt || ShouldCastTreasureSight;
 
-    [IntRange(2, 60, Order = 20, Section = "delays")]
-    public int MaxRemoteIdleTimeSeconds { get; set; } = 10;
+    [JsonIgnore]
+    public int MaxRemoteIdleTimeSeconds => 10;
 
-    [IntRange(0, 60, Order = 21, Section = "delays")]
-    public int MaxBaseTeleportDelaySeconds { get; set; } = 0;
+    [JsonIgnore]
+    public int MaxBaseTeleportDelaySeconds => 0;
 
     [IntRange(1, 99, Order = 22, Section = "repair")]
     public int AutoRepairThreshold { get; set; } = 30;

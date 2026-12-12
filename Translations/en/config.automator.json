@@ -5,10 +5,8 @@
     "activities": "Activities",
     "combat": "Combat",
     "travel": "Travel",
-    "jobs": "Phantom jobs",
     "triage": "Triage",
     "treasure": "Treasure",
-    "delays": "Delays",
     "repair": "Repair",
     "death": "When you die"
   },
@@ -18,11 +16,15 @@
     },
     "prefer_pot_fates": {
       "label": "Prefer pot FATEs",
-      "tooltip": "On: Magic Pot FATEs always come first, then Critical Encounters, then other FATEs. Pots can't be turned off on the FATEs page while this is on.\nOff: Critical Encounters come first, then pots, then other FATEs."
+      "tooltip": "Puts Magic Pot FATEs first, ahead of Critical Encounters and other FATEs. While this is on, pots can't be turned off on the FATEs page."
     },
     "should_farm_pot_chests": {
       "label": "Farm pot chests after pot FATEs",
       "tooltip": "After a pot FATE, drink the Magical Elixir and follow the compass to the chests for as long as the buff lasts. If the compass shows nothing, BOCCHI checks the known chest spots instead."
+    },
+    "should_farm_reroll_pot_chests": {
+      "label": "Also farm second-chance pot chests",
+      "tooltip": "After the pot chests, also check the second-chance chest spots while the buff still lasts."
     },
     "should_preposition_to_pots": {
       "label": "Wait near pots before they spawn",
@@ -31,17 +33,20 @@
     "should_do_critical_encounters": {
       "label": "Do Critical Encounters"
     },
-    "leave_fate_travel_for_ce_seconds": {
-      "label": "Switch to a CE when it has this many seconds left",
-      "tooltip": "While walking to a FATE, BOCCHI turns around for a Critical Encounter once its registration has this many seconds left or fewer. A higher number means it leaves sooner. 0 = switch as soon as a CE appears.\nA FATE you already started is finished first, unless Leave mid-FATE for a CE is on."
-    },
     "leave_engaged_fate_for_critical_encounter": {
       "label": "Leave mid-FATE for a CE",
-      "tooltip": "On: also leave a FATE you are fighting in when a Critical Encounter's registration is about to close (same seconds as above). Pot FATEs are never left while Prefer pot FATEs is on.\nOff: finish the FATE first."
+      "tooltip": "Also leaves a FATE you are fighting in when a Critical Encounter's registration is about to close (same seconds as above). Pot FATEs are never left while Prefer pot FATEs is on."
     },
     "combat_autorotation": {
       "label": "Combat rotation",
-      "tooltip": "The plugin that fights for you in FATEs, Critical Encounters and Mob Farmer. It is switched off while you travel.\nNone: you fight yourself."
+      "tooltip": "The plugin that fights for you in FATEs, Critical Encounters and Mob Farmer. It is switched off while you travel.\nNone: you fight yourself.",
+      "options": {
+        "none": "None",
+        "wrath_combo": "Wrath Combo + BOCCHI AI",
+        "rotation_solver_reborn": "Rotation Solver Reborn + BOCCHI AI",
+        "boss_mod": "BossMod rotation",
+        "boss_mod_reborn": "BossMod Reborn rotation"
+      }
     },
     "disabled_wrath_occult_options": {
       "label": "Phantom job actions Wrath Combo may use",
@@ -77,7 +82,7 @@
     },
     "update_boss_mod_presets_automatically": {
       "label": "Update presets automatically",
-      "tooltip": "On: BOCCHI rewrites its BossMod presets whenever you change the settings below, start Illegal Mode or change job.\nOff: your presets are left alone. Press Update presets to apply the settings below.",
+      "tooltip": "BOCCHI rewrites its BossMod presets whenever you change the settings below, start Illegal Mode or change job. To apply the settings below only when you choose, untick this and press Update presets.",
       "button": "Update presets",
       "button_tooltip": "Rebuild BOCCHI's BossMod presets from the settings below. Changes you made to those presets in BossMod are lost.",
       "button_tooltip_auto_on": "Not needed while Update presets automatically is on."
@@ -85,11 +90,11 @@
     "boss_mod_movement": {
       "max_distance_by_role": {
         "label": "Set max distance to target based on role",
-        "tooltip": "On: melee jobs and ranged jobs each get their own distance to the target.\nOff: every job uses the same distance."
+        "tooltip": "Gives melee jobs and ranged jobs each their own distance to the target."
       },
       "melee_on_hitbox": {
         "label": "Melee stay on hitbox",
-        "tooltip": "On: melee jobs stand at the edge of the enemy's hitbox.\nOff: melee jobs use the melee distance below.\nSage always stays at 5 yalms and Dancer at 10."
+        "tooltip": "Melee jobs stand at the edge of the enemy's hitbox instead of using the melee distance below.\nSage always stays at 5 yalms and Dancer at 10."
       },
       "max_distance": {
         "label": "Max distance to target"
@@ -118,7 +123,7 @@
       },
       "separate_dodge_delay": {
         "label": "Separate dodge delay",
-        "tooltip": "On: use Dodge delay movement for AoE dodges instead of Delay movement.\nOff: use Delay movement for AoE dodges too."
+        "tooltip": "Uses Dodge delay movement for AoE dodges instead of Delay movement."
       },
       "dodge_delay": {
         "label": "Dodge delay movement",
@@ -133,8 +138,8 @@
       "tooltip": "Stay on your mount while waiting for a Critical Encounter or for Forked Tower to start."
     },
     "stop_after_return": {
-      "label": "Stop after return and teleport",
-      "tooltip": "On: after a FATE or CE, BOCCHI uses Return, teleports towards the next one, mounts up and then stops. Start Illegal Mode again to continue.\nOff: keep going."
+      "label": "Stop after Return",
+      "tooltip": "Semi-automatic: BOCCHI only uses Return to get you closer to the next FATE or CE, then stops so you walk and fight yourself. If Return doesn't help, it stops right away. Start Illegal Mode again for the next one.\nLeave it unticked for full automation, including the fighting."
     },
     "phantom_jobs_leveling_mode": {
       "label": "Level phantom jobs automatically",
@@ -159,27 +164,24 @@
     },
     "should_cast_treasure_sight": {
       "label": "Cast Treasure Sight at camp",
-      "tooltip": "Cast Treasure Sight at camp every so often to see how many coffers are left. The interval is set below.",
+      "tooltip": "Cast Treasure Sight at camp, so the coffer count at the top stays current while you hunt by hand. How often is set below.",
       "tooltip_disabled": "Not needed while Auto treasure hunt is on: it already casts Treasure Sight."
     },
     "treasure_sight_recast_interval_seconds": {
       "label": "Seconds between Treasure Sight casts",
       "tooltip": "How often Treasure Sight is used while waiting at camp."
     },
-    "max_remote_idle_time_seconds": {
-      "label": "Max wait before Return (seconds)",
-      "tooltip": "After a FATE or CE, BOCCHI waits a random time between 2 seconds and this before it uses Return."
-    },
-    "max_base_teleport_delay_seconds": {
-      "label": "Max wait before leaving camp (seconds)",
-      "tooltip": "At camp, BOCCHI waits a random time up to this before it leaves for a FATE or CE. 0 = leave right away."
-    },
     "auto_repair_threshold": {
       "label": "Repair gear below (%)"
     },
     "auto_repair_method": {
       "label": "Repair method",
-      "tooltip": "Self-repair: repair your own gear. Needs crafter levels and dark matter.\nMender: use the mender at base camp. If none is found, BOCCHI repairs itself.\nPrefer mender: use the mender when one is close, otherwise repair yourself.\nIf a repair fails, BOCCHI skips it for a while and carries on."
+      "tooltip": "Self-repair: repair your own gear. Needs crafter levels and dark matter.\nMender: use the mender at base camp. If none is found, BOCCHI repairs itself.\nPrefer mender: use the mender when one is close, otherwise repair yourself.\nIf a repair fails, BOCCHI skips it for a while and carries on.",
+      "options": {
+        "self_repair": "Self-repair",
+        "mender_npc": "Mender",
+        "prefer_mender": "Prefer mender"
+      }
     },
     "enable_automatic_treasure_hunt_during_illegal_mode": {
       "label": "Auto treasure hunt in Illegal Mode",
@@ -191,15 +193,15 @@
     },
     "pause_auto_treasure_hunt_for_fate": {
       "label": "Pause auto treasure hunt for FATEs",
-      "tooltip": "On: when a FATE appears, pause the hunt, do the FATE, then continue the hunt.\nOff: keep hunting and ignore FATEs. Without Treasure Sight the hunt always pauses."
+      "tooltip": "When a FATE appears, pauses the hunt, does the FATE, then continues the hunt. Without Treasure Sight the hunt always pauses."
     },
     "pause_auto_treasure_hunt_for_pots": {
       "label": "Pause auto treasure hunt for pots",
-      "tooltip": "On: pause the hunt when it is time to leave for the next pot, or a pot is already up, then continue afterwards.\nOff: keep hunting until the pot FATE actually starts.\nNeeds Farm pot chests or Wait near pots to be on."
+      "tooltip": "Pauses the hunt when it is time to leave for the next pot, or a pot is already up, then continues afterwards. Otherwise the hunt keeps going until the pot FATE actually starts.\nNeeds Farm pot chests or Wait near pots to be on."
     },
     "pause_auto_treasure_hunt_for_critical_encounter": {
       "label": "Pause auto treasure hunt for CEs",
-      "tooltip": "On: when a Critical Encounter appears, pause the hunt, do the CE, then continue the hunt. If you are in a fight, BOCCHI finishes it first.\nOff: keep hunting and ignore CEs. Without Treasure Sight the hunt always pauses."
+      "tooltip": "When a Critical Encounter appears, pauses the hunt, does the CE, then continues the hunt. If you are in a fight, BOCCHI finishes it first. Without Treasure Sight the hunt always pauses."
     },
     "auto_accept_raise": {
       "label": "Accept raises",

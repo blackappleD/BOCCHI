@@ -1,13 +1,11 @@
 using BOCCHI.Common.Config;
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.MobFarmer.Data;
 using BOCCHI.MobFarmer.Services;
 using Dalamud.Game.ClientState.Objects.Types;
-using Dalamud.Plugin.Services;
-using Ocelot.Extensions;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Services.Pathfinding;
-using Ocelot.Services.PlayerState;
 using Ocelot.States.Flow;
-using System.Numerics;
 
 namespace BOCCHI.MobFarmer.StateMachine.Handlers;
 
@@ -16,11 +14,11 @@ public class StackingHandler
     MobFarmerConfig config,
     IMobFarmer farmer,
     IMobScanner scanner,
-    ITargetManager targets,
-    IPathfinder pathfinder,
-    IPlayer player
+    MappingTheRealmTrips trips
 ) : FlowStateHandler<FarmerPhase>(FarmerPhase.Stacking)
 {
+    private readonly MappingTheRealmTrip trip = trips.Create("MobFarmer::Stack", widenTo: 0f);
+
     private bool hasRunStack;
 
     public override void Enter()
@@ -31,7 +29,7 @@ public class StackingHandler
 
     public override FarmerPhase? Handle()
     {
-        PathfindingState pathState = pathfinder.GetState();
+        PathfindingState pathState = (trip.IsRunning ? PathfindingState.Moving : PathfindingState.Idle);
 
         if (hasRunStack)
         {
@@ -39,7 +37,7 @@ public class StackingHandler
             {
                 if (TimeInState >= TimeSpan.FromSeconds(config.StackingTimeoutSeconds))
                 {
-                    pathfinder.Stop();
+                    trip.Cancel();
                     return FarmerPhase.Fighting;
                 }
 
@@ -56,33 +54,20 @@ public class StackingHandler
             return FarmerPhase.Waiting;
         }
 
-        Vector3 destination;
-        if (farmer.StackPoint is { } stack)
+        // Don't walk to the furthest mob; the pack is already chasing you and ran back across the spot.
+        if (farmer.StackPoint is not { } destination)
         {
-            destination = stack;
-        }
-        else
-        {
-            IBattleNpc? furthest = inCombat
-                .Where(o => o.GameObjectId != targets.Target?.GameObjectId)
-                .OrderBy(o => player.Position.Distance2D(o.Position))
-                .LastOrDefault();
-
-            if (furthest == null)
-            {
-                return FarmerPhase.Fighting;
-            }
-
-            destination = furthest.Position;
+            return FarmerPhase.Fighting;
         }
 
-        pathfinder.PathfindAndMoveTo(new(destination)
+        // Cancel first: Go ignores the same target, even after that route failed.
+        if (!trip.IsRunning)
         {
-            AllowFlying = false,
-            ShouldSnapToFloor = true,
-        });
+            trip.Cancel();
+        }
+
+        trip.Go(destination, 1f, MovementOptions.OnFoot);
         hasRunStack = true;
-
         return null;
     }
 }

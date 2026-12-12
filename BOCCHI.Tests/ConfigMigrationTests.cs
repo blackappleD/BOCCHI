@@ -67,4 +67,80 @@ public class ConfigMigrationTests
 
         Assert.Equal(CurrentVersion, version);
     }
+
+    [Fact]
+    public void OldSettingsKeepTheirValuesThroughEveryMigration()
+    {
+        JObject config = JObject.Parse("""
+            { "Version": 1, "ExpConfig": { "Enabled": false }, "CurrencyConfig": { "Enabled": false },
+              "BuffConfig": { "Enabled": true, "ApplyRomeosBallad": true,
+                "ApplyEnduringFortitude": true, "ReapplyThreshold": 37 } }
+            """);
+        ConfigurationMigrationResolver resolver = new(Migrators);
+        int newest = Migrators.Max(m => m.ToVersion);
+        while (config["Version"]!.Value<int>() < newest)
+        {
+            IMigrator? migrator = resolver.Resolve(config["Version"]!.Value<int>());
+            Assert.NotNull(migrator);
+            config = migrator.Migrate(config);
+            Assert.Equal(migrator.ToVersion, config["Version"]!.Value<int>());
+        }
+
+        Assert.Equal(newest, config["Version"]!.Value<int>());
+        Assert.False(config.SelectToken("UIConfig.ShowExperienceTracker")!.Value<bool>());
+        Assert.False(config.SelectToken("UIConfig.ShowCurrencyTracker")!.Value<bool>());
+        Assert.True(config.SelectToken("BuffConfig.ShouldAutomateBuffs")!.Value<bool>());
+        Assert.True(config.SelectToken("BuffConfig.ApplyRomeosBallad")!.Value<bool>());
+        Assert.True(config.SelectToken("BuffConfig.ApplyEnduringFortitude")!.Value<bool>());
+        Assert.Equal(37, config.SelectToken("BuffConfig.ReapplyThreshold")!.Value<int>());
+    }
+
+    [Fact]
+    public void MergedUiSwitchesKeepWhatYouHadOn()
+    {
+        JObject old = JObject.Parse("""
+            { "Version": 24, "UIConfig": { "ShowExperienceTrackerGraph": false, "ShowCurrencyTrackerGraph": true,
+              "ShowDemiatmaDrops": false, "ShowNoteDrops": false, "ShowSoulShardDrops": false } }
+            """);
+
+        JObject ui = (JObject)new ConfigMigratorV24ToV25().Migrate(old)["UIConfig"]!;
+
+        Assert.True(ui["ShowTrackerGraphs"]!.Value<bool>());
+        Assert.False(ui["ShowRewardIcons"]!.Value<bool>());
+        Assert.Null(ui["ShowCurrencyTrackerGraph"]);
+    }
+
+    [Fact]
+    public void MovedIllegalModeSwitchesKeepWhatYouHad()
+    {
+        JObject old = JObject.Parse("""
+            { "Version": 25, "AutomatorConfig": { "ShouldDoFates": true },
+              "MovementConfig": { "PreferReturnOverShardWalk": true },
+              "PotsConfig": { "PotSpawnLeadMinutes": 4, "ShouldFarmRerollPotChests": false },
+              "CombatMovementConfig": {} }
+            """);
+
+        JObject migrated = new ConfigMigratorV25ToV26().Migrate(old);
+
+        Assert.True(migrated.SelectToken("AutomatorConfig.PreferReturnOverShardWalk")!.Value<bool>());
+        Assert.False(migrated.SelectToken("AutomatorConfig.ShouldFarmRerollPotChests")!.Value<bool>());
+        Assert.Equal(4, migrated.SelectToken("PotsConfig.PotSpawnLeadMinutes")!.Value<int>());
+        Assert.Null(migrated.SelectToken("PotsConfig.ShouldFarmRerollPotChests"));
+        Assert.Null(migrated["MovementConfig"]);
+        Assert.Null(migrated["CombatMovementConfig"]);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 2)]
+    [InlineData(2, 3)]
+    [InlineData(3, 4)]
+    public void LanguageMovesToTheNewNumbersAndEnglishBecomesAutomatic(int old, int expected)
+    {
+        JObject config = JObject.Parse($$"""{ "Version": 26, "UIConfig": { "Language": {{old}} } }""");
+
+        JObject migrated = new ConfigMigratorV26ToV27().Migrate(config);
+
+        Assert.Equal(expected, migrated.SelectToken("UIConfig.Language")!.Value<int>());
+    }
 }

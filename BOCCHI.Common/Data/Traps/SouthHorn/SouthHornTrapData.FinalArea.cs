@@ -1,6 +1,4 @@
 ﻿using System.Numerics;
-using BOCCHI.Common.Data;
-using BOCCHI.Common.Data.Traps;
 
 namespace BOCCHI.Common.Data.Traps.SouthHorn;
 
@@ -68,7 +66,7 @@ public static partial class SouthHornTrapData
         ]),
 
 
-        //Stairs
+        // Stairs
         new([
             new TrapDatum(new Vector3(694.5f, -498.476f, -503.5f), OccultObjectType.Trap),
             new TrapDatum(new Vector3(700f, -498.476f, -503.5f), OccultObjectType.Trap),

@@ -1,4 +1,5 @@
 using System.Numerics;
+using Ocelot.Extensions;
 
 namespace BOCCHI.Automator.Services.PotTreasure;
 
@@ -20,7 +21,6 @@ public enum PotTreasureHintKind
     None,
     Hint,
     CofferReveal,
-    ElixirPrompt,
     BonusOffer,
 }
 
@@ -64,11 +64,13 @@ public static class PotTreasureIds
 
     public const uint HintBeyondFarLogMessageId = 10989;
 
-    public const uint ElixirPromptLogMessageId = 10990;
-
     public const uint BonusOfferLogMessageId = 10994;
 
     public static readonly uint[] RevealCofferBaseIds = [2014741, 2014742, 2014743];
+
+    // Other players' pot chests look the same and the game sends no owner; only your own sends the reveal message.
+    public static bool IsNearOwnReveal(Vector3 chest, Vector3? ownReveal, float radius) =>
+        ownReveal is { } at && chest.Distance2D(at) <= radius;
 
     public static PotTreasureDirection MapDirection(int value) => value switch
     {

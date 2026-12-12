@@ -1,5 +1,4 @@
 using BOCCHI.Automator.Data;
-using BOCCHI.Automator.Services;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.CriticalEncounters;
 using BOCCHI.Common.Data.Fates;
@@ -169,7 +168,7 @@ public class GoalValidator
         Fate? live = fateRepository.Snapshot().FirstOrDefault(f => f.Id == id);
         bool registered = fateContext.GetFateId() == id;
 
-        // Pots & Treasure forces late pots; progress/time skip here caused inject↔drop thrash.
+        // Don't skip late pots here: Pots & Treasure picks them again at once, and the two keep fighting.
         if (!registered && live != null && !(potsOnly && isPot))
         {
             if (fatesConfig.ShouldSkipByProgress(live.Progress))
@@ -273,12 +272,7 @@ public class GoalValidator
         }
 
         PotCycleSnapshot cycle = potCycle.Snapshot;
-        bool potFarming = fatesConfig.IsPotFallbackGatingEnabled(
-            (uint)cycle.PredictedNextPotFateId,
-            automatorConfig.ShouldDoFates,
-            automatorConfig.PreferPotFates,
-            automatorConfig.ShouldFarmPotChests,
-            automatorConfig.ShouldPrepositionToPots);
+        bool potFarming = fatesConfig.IsPotFallbackGatingEnabled(cycle, automatorConfig);
         TimeSpan cutoff = TimeSpan.FromMinutes(Math.Max(0, potsConfig.FateFallbackCutoffMinutes));
         PotFallbackStartDecision decision = PotFallbackWindow.Evaluate(
             cycle,
@@ -430,12 +424,7 @@ public class GoalValidator
             return false;
         }
 
-        if (!potsOnly && !fatesConfig.IsPotFallbackGatingEnabled(
-                (uint)cycle.PredictedNextPotFateId,
-                automatorConfig.ShouldDoFates,
-                automatorConfig.PreferPotFates,
-                automatorConfig.ShouldFarmPotChests,
-                automatorConfig.ShouldPrepositionToPots))
+        if (!potsOnly && !fatesConfig.IsPotFallbackGatingEnabled(cycle, automatorConfig))
         {
             return false;
         }

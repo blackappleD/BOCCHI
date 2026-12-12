@@ -1,6 +1,5 @@
 ﻿using BOCCHI.Common.Data.CriticalEncounters;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using System.Numerics;
@@ -24,14 +23,10 @@ public class CriticalEncounterFactory(IZoneProvider zones, CriticalEncounterGeom
         ActivityAreaShape shape = authored?.AreaShape ?? ActivityAreaShape.Circle;
 
         CriticalEncounter created = new(id, ev, 0, fallback, shape);
-        if (geometry.TryResolveForAuthored(
-                ev.DynamicEventId,
-                fallback,
-                out _) is { Radius: > 0 } area)
+        if (geometry.TryGet(ev.DynamicEventId, out _) is { } area)
         {
             shape = NavigationConstants.ResolveCriticalEncounterShape(authored, area.IsSquare);
             created.ApplyCombatGeometry(area.Radius, shape, area.Center, authored?.CombatRadius);
-            zone.ApplyCriticalEncounterCombat(ev.DynamicEventId, created.UnpaddedCombatRadius, shape);
         }
 
         return created;

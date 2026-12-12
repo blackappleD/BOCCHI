@@ -35,9 +35,6 @@ public interface IAutomator
 
     void ToggleCompletionist();
 
-    void RefreshPathfinding();
-
-    void RebuildPathMap();
 
     void Render();
 }

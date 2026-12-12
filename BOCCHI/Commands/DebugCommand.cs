@@ -10,7 +10,6 @@ using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.CriticalEncounters;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
 using BOCCHI.Debug;
 using BOCCHI.Services.Shopping;
@@ -179,12 +178,9 @@ public unsafe class DebugCommand
         }
 
         Vector3 me = player.Position;
-        CriticalEncounterArea? lgbMaybe = geometry.TryResolveForAuthored(
-            (ushort)authored.Id,
-            authored.Position,
-            out string lgbDetail);
-        bool haveLgb = lgbMaybe is { Radius: > 0 };
-        CriticalEncounterArea lgbArea = haveLgb ? lgbMaybe!.Value : default;
+        CriticalEncounterArea? lgbMaybe = geometry.TryGet((ushort)authored.Id, out string lgbDetail);
+        bool haveLgb = lgbMaybe != null;
+        CriticalEncounterArea lgbArea = lgbMaybe ?? default;
         ActivityAreaShape shape = haveLgb
             ? NavigationConstants.ResolveCriticalEncounterShape(authored, lgbArea.IsSquare)
             : authored.AreaShape;
@@ -262,13 +258,7 @@ public unsafe class DebugCommand
                 waitCenter.Z,
                 red,
                 waitBoundary,
-                sanitized
-                    ? lgbDetail.StartsWith("alternate", StringComparison.Ordinal)
-                        ? " (sanitized; ground alternate MapRange)"
-                        : " (sanitized LGB)"
-                    : lgbDetail.StartsWith("alternate", StringComparison.Ordinal)
-                        ? " (ground alternate MapRange)"
-                        : ""));
+                sanitized ? " (sanitized LGB)" : ""));
         BocchiChat.Print(
             chat,
             uiConfig,
@@ -361,8 +351,7 @@ public unsafe class DebugCommand
 
             any = true;
 
-            // MapMarker.Radius reads 0 for Occult CEs, so the usable size comes from the LGB
-            // MapRange the event points at.
+            // MapMarker.Radius reads 0 for Occult CEs, so the size comes from the LGB MapRange.
             CriticalEncounterArea? area = geometry.TryGet(evt.DynamicEventId, out string lgbDetail);
             string lgb = area is { } a
                 ? string.Format(
@@ -442,10 +431,7 @@ public unsafe class DebugCommand
             .SelectMany(chests => chests.Select(c => c.Position))
             .Concat(zone.GetRerollPotChestData().Select(c => c.Position))
             .ToList();
-        List<Vector3> huntSpots = zone.GetTreasureData()
-            .Where(t => t.Position.HasValue)
-            .Select(t => t.Position!.Value)
-            .ToList();
+        List<Vector3> huntSpots = zone.GetTreasureData().Select(t => t.Position).ToList();
 
         BocchiChat.Print(chat, uiConfig, "Objects within 30y (BaseId / kind / name / distance):");
         foreach ((IGameObject obj, float dist) in near)
@@ -456,9 +442,17 @@ public unsafe class DebugCommand
                 $"  {obj.BaseId}  {obj.ObjectKind}  \"{obj.Name.TextValue}\"  {dist:0.#}y"
                 + (obj.ObjectKind == DalamudObjectKind.Treasure
                     ? $"  targetable={obj.IsTargetable}  {ClassifyReveal(obj, potSpots, huntSpots)}"
+                    : string.Empty)
+                + (PotTreasureIds.RevealCofferBaseIds.Contains(obj.BaseId)
+                    ? $"  owner={ChestOwner(obj)}"
                     : string.Empty));
         }
     }
+
+    private string ChestOwner(IGameObject chest) =>
+        chest.OwnerId == objects.LocalPlayer?.EntityId ? "you"
+        : objects.SearchById(chest.OwnerId) is { } owner ? $"{owner.Name.TextValue} ({owner.ObjectKind})"
+        : $"0x{chest.OwnerId:X8}";
 
     private static string ClassifyReveal(IGameObject obj, List<Vector3> potSpots, List<Vector3> huntSpots)
     {

@@ -4,8 +4,6 @@ using BOCCHI.Automator.Services.PotTreasure;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
-using BOCCHI.Common.Data.Paths;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.Services.Paths;
 using BOCCHI.Common.Targeting;
@@ -15,6 +13,7 @@ using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using ECommons.Throttlers;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Chain;
 using Ocelot.Extensions;
 using Ocelot.Ipc.VNavmesh;
@@ -34,8 +33,6 @@ public class FarmingPotChestsHandler
     IChainFactory chains,
     IChainManager chainManager,
     IPathfinder pathfinder,
-    IPathCalculator pathCalculator,
-    IPathStepExecutor pathStepExecutor,
     IObjectTable objects,
     ICondition conditions,
     IPlayer player,
@@ -43,15 +40,17 @@ public class FarmingPotChestsHandler
     PotTreasureHintTracker hints,
     IPluginLog pluginLog,
     AutoRotationController autoRotation,
-    MovementConfig movement,
-    PotsConfig potsConfig,
+    MappingTheRealmTrips trips,
     AutomatorConfig automatorConfig,
     TreasureConfig treasureConfig,
     NinjaHideAssist ninjaHide,
+    NinjaHideTravelGate hide,
     IAutomatorContext context,
+    IFateContext fateContext,
     PandoraAutoOpenHold pandoraAutoOpen,
     IVNavmeshIpc vnav,
     PotChestLocationSyncService potChests,
+    IDataManager data,
     ILogger<FarmingPotChestsHandler> logger
 ) : ScoreStateHandler<AutomatorState, StatePriority>(AutomatorState.FarmingPotChests)
 {
@@ -59,15 +58,9 @@ public class FarmingPotChestsHandler
 
     private const float RevealSearchRadius = 28f;
 
-    private const float LiveCofferDivertRadius = 80f;
-
     private const float PotChestHideApproachLead = 55f;
 
     private const float PotChestHideThreatEnterFloor = 18f;
-
-    private const float CandidateProbeRadius = 5f;
-
-    private static readonly TimeSpan OffMeshWalkTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly TimeSpan ChestSpawnWait = TimeSpan.FromSeconds(45);
 
@@ -76,16 +69,6 @@ public class FarmingPotChestsHandler
     private static readonly TimeSpan HintWaitTimeout = TimeSpan.FromSeconds(4);
 
     private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(300);
-
-    private static readonly TimeSpan ApproachIdleTimeout = TimeSpan.FromSeconds(5);
-
-    private static readonly TimeSpan ApproachHardTimeout = TimeSpan.FromSeconds(90);
-
-    private const float ApproachProgressThreshold = 1.5f;
-
-    private const float RepathDrift = 2f;
-
-    private static readonly TimeSpan SameDestRepathCooldown = TimeSpan.FromSeconds(2.5);
 
     private static readonly TimeSpan PostBuffGrace = TimeSpan.FromSeconds(30);
 
@@ -105,38 +88,15 @@ public class FarmingPotChestsHandler
 
     private readonly List<Vector3> foreignSpots = [];
 
-    private Vector3? lastPathDestination;
-
-    private DateTimeOffset lastPathIssueAt = DateTimeOffset.MinValue;
-
-    private bool preferDirectApproach;
-
-    private Task<PathCalculationResult>? travelPlanTask;
-
-    private Vector3? travelPlanTarget;
-
-    private Queue<IPathStep>? travelSteps;
-
-    private Vector3? approachTarget;
-
-    private Vector3? offMeshTarget;
-
-    private DateTimeOffset offMeshSince = DateTimeOffset.MinValue;
-
-    private DateTimeOffset approachSince = DateTimeOffset.MinValue;
-
-    private DateTimeOffset approachIdleSince = DateTimeOffset.MinValue;
-
-    private float approachBestDist = float.MaxValue;
+    private readonly MappingTheRealmTrip trip = trips.Create("PotChestFarm::Walk");
 
     private bool defendingInCombat;
 
+    private Vector3? walkInTarget;
+
+    private DateTimeOffset walkInSince;
 
     private readonly OutrunTimer outrun = new();
-
-    private readonly NinjaHideRouteGate ninjaHideRouteGate = new();
-
-    private bool ninjaHideRequired;
 
     public override StatePriority GetScore()
     {
@@ -155,15 +115,12 @@ public class FarmingPotChestsHandler
         base.Enter();
         autoRotation.DisableAi();
         chainManager.CancelAll();
-        pathfinder.Stop();
+        StopWalking();
         activeChain = null;
         outrun.Reset();
-        ClearTravelPlan();
-        preferDirectApproach = false;
-        lastPathIssueAt = DateTimeOffset.MinValue;
-        lastPathDestination = null;
+        walkInTarget = null;
         pandoraAutoOpen.Hold();
-        ClearNinjaHideRequirement();
+        hide.Clear();
 
         bool hasFarm = memory.TryRemember<PotChestFarmMemory>(out PotChestFarmMemory farm);
         logger.Debug(
@@ -178,18 +135,13 @@ public class FarmingPotChestsHandler
     public override void Exit(AutomatorState next)
     {
         base.Exit(next);
-        ResetApproachWatch();
         chainManager.CancelAll();
-        pathfinder.Stop();
+        StopWalking();
         activeChain = null;
-        ClearTravelPlan();
-        preferDirectApproach = false;
-        lastPathIssueAt = DateTimeOffset.MinValue;
-        lastPathDestination = null;
         tickChests.Clear();
         tickReveals.Clear();
         defendingInCombat = false;
-        ClearNinjaHideRequirement();
+        hide.Clear();
         ninjaHide.RestorePreviousGearsetIfNeeded();
         hints.Disarm();
         pandoraAutoOpen.Release();
@@ -203,34 +155,32 @@ public class FarmingPotChestsHandler
         }
 
         bool inCombat = conditions[ConditionFlag.InCombat];
-        bool chased = outrun.Update(inCombat, DateTimeOffset.UtcNow);
+        // Don't fight inside another FATE: its mobs keep coming and got the pot NPC killed.
+        bool insideOtherFate = fateContext.GetFateId() is { } fate && fate != farm.FateId;
+        bool chased = outrun.Update(inCombat && !insideOtherFate, DateTimeOffset.UtcNow);
         // With combat set to None nothing would fight; standing still only gets you killed.
         bool fightAggro = inCombat
+                          && !insideOtherFate
                           && automatorConfig.CombatAutorotation.UsesCombatAutomation()
                           && (KnowledgeThreat.CanFightAggro(objects) || chased);
         if (activeChain is { IsCompleted: false })
         {
-            // Open/travel chains used to return before self-defence — aggro mid-open left AI off.
+            // Must come before the open and travel checks, or a mob attacking mid-open is not fought.
             if (fightAggro)
             {
                 chainManager.CancelAll();
-                pathfinder.Stop();
+                StopWalking();
                 activeChain = null;
-                ClearTravelPlan();
-                preferDirectApproach = false;
-                lastPathIssueAt = DateTimeOffset.MinValue;
-                lastPathDestination = null;
             }
             else
             {
                 if (farm.Phase == PotChestFarmPhase.OpeningReveal
                     || farm.Phase == PotChestFarmPhase.BlindSweep)
                 {
-                    MaintainNinjaHideDuringInteract();
+                    hide.MaintainDuringInteract(PotHideDistances());
                 }
 
                 bool interrupt = false;
-                bool hidePrepInterrupt = false;
                 if (farm.Mode == PotChestFarmMode.Smart
                     && farm.Phase is (PotChestFarmPhase.SearchingCandidates
                         or PotChestFarmPhase.ElixirAtCenter
@@ -251,60 +201,14 @@ public class FarmingPotChestsHandler
                     interrupt = true;
                 }
 
-                if (!interrupt
-                    && farm.Phase is (PotChestFarmPhase.SearchingCandidates
-                        or PotChestFarmPhase.ElixirAtCenter)
-                    && lastPathDestination is { } hideDest
-                    && !ApplyNinjaHideGate(hideDest))
-                {
-                    logger.Debug("Pot treasure: Hide prep mid-travel — pausing path");
-                    interrupt = true;
-                    hidePrepInterrupt = true;
-                }
-
                 if (!interrupt)
                 {
                     return;
                 }
 
                 chainManager.CancelAll();
-                pathfinder.Stop();
+                StopWalking();
                 activeChain = null;
-                ClearTravelPlan();
-                lastPathIssueAt = DateTimeOffset.MinValue;
-                ResetApproachWatch();
-                if (hidePrepInterrupt)
-                {
-                    preferDirectApproach = true;
-                }
-                else
-                {
-                    preferDirectApproach = false;
-                    lastPathDestination = null;
-                }
-            }
-        }
-
-        if (activeChain is { IsCompleted: true } finishedChain)
-        {
-            ChainResult? finished = null;
-            try
-            {
-                if (finishedChain.IsCompletedSuccessfully)
-                {
-                    finished = finishedChain.Result;
-                }
-            }
-            catch
-            {
-            }
-
-            if (finished is { IsCanceled: true })
-            {
-                ClearTravelPlan();
-                preferDirectApproach = true;
-                lastPathIssueAt = DateTimeOffset.MinValue;
-                lastPathDestination = null;
             }
         }
 
@@ -312,11 +216,7 @@ public class FarmingPotChestsHandler
 
         if (fightAggro)
         {
-            pathfinder.Stop();
-            ClearTravelPlan();
-            preferDirectApproach = false;
-            lastPathIssueAt = DateTimeOffset.MinValue;
-            lastPathDestination = null;
+            StopWalking();
 
             if (DismountAssist.TryDismount(conditions))
             {
@@ -337,7 +237,6 @@ public class FarmingPotChestsHandler
         {
             defendingInCombat = false;
             autoRotation.DisableAi();
-            ResetApproachWatch();
             logger.Debug("Pot treasure: combat over — taking movement back for the chest search");
         }
 
@@ -446,11 +345,9 @@ public class FarmingPotChestsHandler
             return true;
         }
 
-        float distance = player.Position.Distance2D(reveal.Position);
-        // 12y, not 3.5: the open chain walks onto off-mesh coffers itself; vnav alone parks short of them.
-        if (distance > OpenTreasureCofferChain.OffMeshFinishRange)
+        if (!CloseEnoughToOpen(reveal.Position))
         {
-            if (!EnsurePathing(reveal.Position, allowRemount: false))
+            if (!EnsurePathing(reveal.Position, allowRemount: false, baseId: reveal.BaseId))
             {
                 logger.Warning(
                     "Pot treasure: no navmesh at revealed coffer {Pos:F0} — giving up on it",
@@ -461,8 +358,7 @@ public class FarmingPotChestsHandler
             return true;
         }
 
-        preferDirectApproach = false;
-        pathfinder.Stop();
+        StopWalking();
         TryOpenChest(reveal, farm);
         return true;
     }
@@ -475,7 +371,7 @@ public class FarmingPotChestsHandler
         if (HasTreasureBuff())
         {
             hints.Arm();
-            pathfinder.Stop();
+            StopWalking();
             farm.Phase = PotChestFarmPhase.ElixirAtCenter;
             farm.PhaseStartedUtc = DateTimeOffset.UtcNow;
             farm.SettledAtUtc = DateTimeOffset.MinValue;
@@ -552,7 +448,7 @@ public class FarmingPotChestsHandler
 
     private bool TryUseElixir(PotChestFarmMemory farm)
     {
-        // Game recast is ~5s — keep throttle slightly above so UseItem is not spammed on CD.
+        // The item has a 5 s recast; a shorter throttle spams it.
         if (!InventoryItemAssist.TryUse(
                 PotTreasureIds.MagicalElixirItemId,
                 "PotTreasure::MagicalElixir",
@@ -583,7 +479,7 @@ public class FarmingPotChestsHandler
             return;
         }
 
-        if (FindUnopenedRevealNearPlayer(LiveCofferDivertRadius) is { } liveDivert)
+        if (FindUnopenedRevealNearPlayer(float.MaxValue) is { } liveDivert)
         {
             if (EzThrottler.Throttle("PotChestFarm::LiveDivert", 5000))
             {
@@ -595,7 +491,7 @@ public class FarmingPotChestsHandler
 
             farm.Phase = PotChestFarmPhase.OpeningReveal;
             farm.PhaseStartedUtc = DateTimeOffset.UtcNow;
-            if (!EnsurePathing(liveDivert.Position, allowRemount: false, skipIfOffMesh: false))
+            if (!EnsurePathing(liveDivert.Position, allowRemount: false, skipIfOffMesh: false, baseId: liveDivert.BaseId))
             {
                 TryOpenChest(liveDivert, farm);
             }
@@ -653,8 +549,7 @@ public class FarmingPotChestsHandler
         Vector3 target = farm.Candidates.Peek().Position;
         IGameObject? live = FindUnopenedRevealNear(target) ?? FindUnopenedChestNear(target);
         Vector3 pathTarget = live?.Position ?? target;
-        // Arrive at the snapped mesh point, not the authored pad — a 6–12y snap used to leave us
-        // forever short of CandidateProbeRadius and re-path in place (#201).
+        // Go to the snapped point; aiming at a spot off the mesh kept re-pathing in place.
         if (!TreasurePathing.TryResolvePathable(pathTarget, player.Position.Y, vnav, skipIfOffMesh: live == null, out Vector3 pathable))
         {
             logger.Warning(
@@ -668,21 +563,11 @@ public class FarmingPotChestsHandler
 
         float distance = player.Position.Distance2D(pathable);
 
-        if (distance > CandidateProbeRadius)
+        // The chest only appears from close by; stopping 5 y away was too far.
+        if (distance > OpenTreasureCofferChain.MaxOpenAttemptDistance && !ArrivedNear(pathable))
         {
             farm.SettledAtUtc = DateTimeOffset.MinValue;
-            if (IsApproachStuck(pathable, distance))
-            {
-                logger.Warning(
-                    "Pot treasure: stuck approaching {Label} at {Pos:F0} — skipping candidate ({Remaining} left)",
-                    farm.Candidates.Peek().Label,
-                    pathable,
-                    farm.Candidates.Count - 1);
-                SkipCurrentCandidate(farm);
-                return;
-            }
-
-            if (!EnsurePathing(pathTarget))
+            if (!EnsurePathing(pathTarget, arriveRadius: OpenTreasureCofferChain.MaxOpenAttemptDistance))
             {
                 logger.Warning(
                     "Pot treasure: no navmesh at {Label} {Pos:F0} — skipping candidate ({Remaining} left)",
@@ -695,14 +580,17 @@ public class FarmingPotChestsHandler
             return;
         }
 
-        if (TryWalkOffMeshGap(target))
+        if (WalkingIn(pathable, distance))
         {
             farm.SettledAtUtc = DateTimeOffset.MinValue;
             return;
         }
 
-        ResetApproachWatch();
-        pathfinder.Stop();
+        // Only stop a running trip: stopping a finished one forgets that it arrived, and it starts over.
+        if (trip.IsRunning)
+        {
+            StopWalking();
+        }
         if (farm.SettledAtUtc == DateTimeOffset.MinValue)
         {
             farm.SettledAtUtc = DateTimeOffset.UtcNow;
@@ -736,34 +624,45 @@ public class FarmingPotChestsHandler
         SkipCurrentCandidate(farm);
     }
 
-    private bool TryWalkOffMeshGap(Vector3 target)
+    // MTR may stop further out than asked; that is as close as it gets.
+    private bool ArrivedNear(Vector3 target) => trip.Arrived && trip.Target.Distance2D(target) <= 2f;
+
+    // A retried trip can stop up to 15 y out, and the chest only appears from close by.
+    private bool WalkingIn(Vector3 pathable, float distance)
     {
-        float distance = player.Position.Distance2D(target);
-        if (distance <= CandidateProbeRadius || distance > OpenTreasureCofferChain.OffMeshFinishRange)
-        {
-            offMeshTarget = null;
-            return false;
-        }
-
-        if (offMeshTarget is not { } current || current.Distance2D(target) > 1f)
-        {
-            offMeshTarget = target;
-            offMeshSince = DateTimeOffset.UtcNow;
-            logger.Debug("Pot treasure: pad {Pos:F0} is {Dist:F1}y off the navmesh — walking the last stretch", target, distance);
-        }
-
-        if (DateTimeOffset.UtcNow - offMeshSince > OffMeshWalkTimeout)
+        if (distance <= OpenTreasureCofferChain.MaxOpenAttemptDistance)
         {
             return false;
         }
 
-        if (!vnav.IsRunning() && EzThrottler.Throttle("PotChestFarm::OffMesh", 1500))
+        if (walkInTarget?.Distance2D(pathable) is not <= 2f)
+        {
+            walkInTarget = pathable;
+            walkInSince = DateTimeOffset.UtcNow;
+            pathfinder.PathfindAndMoveTo(new(pathable));
+            return true;
+        }
+
+        TimeSpan walking = DateTimeOffset.UtcNow - walkInSince;
+        if (walking < TimeSpan.FromSeconds(1) || (!pathfinder.IsIdle() && walking < TimeSpan.FromSeconds(10)))
+        {
+            return true;
+        }
+
+        if (!pathfinder.IsIdle())
         {
             pathfinder.Stop();
-            vnav.FollowPath([player.Position, TreasurePathing.PathablePosition(target, player.Position.Y)], false);
         }
 
-        return true;
+        return false;
+    }
+
+    // MTR ignores a second request for the same spot, so open from where the trip stopped if that is in reach.
+    private bool CloseEnoughToOpen(Vector3 coffer)
+    {
+        float distance = player.Position.Distance2D(coffer);
+        return distance <= OpenTreasureCofferChain.PreferredOpenDistance
+               || (distance <= OpenTreasureCofferChain.MaxOpenAttemptDistance && ArrivedNear(coffer));
     }
 
     private void SkipCurrentCandidate(PotChestFarmMemory farm)
@@ -777,64 +676,7 @@ public class FarmingPotChestsHandler
         farm.SettledAtUtc = DateTimeOffset.MinValue;
         farm.WaitingForSpawnSince = DateTimeOffset.MinValue;
         farm.PhaseStartedUtc = DateTimeOffset.UtcNow;
-        ResetApproachWatch();
-        pathfinder.Stop();
-    }
-
-    private bool IsApproachStuck(Vector3 target, float distance)
-    {
-        Vector3 pathable = PathableTreasurePosition(target);
-        if (approachTarget is not { } previous
-            || previous.Distance2D(pathable) > 2f)
-        {
-            approachTarget = pathable;
-            approachSince = DateTimeOffset.UtcNow;
-            approachBestDist = distance;
-            approachIdleSince = DateTimeOffset.MinValue;
-            return false;
-        }
-
-        if (ninjaHideRequired)
-        {
-            approachIdleSince = DateTimeOffset.MinValue;
-            return false;
-        }
-
-        if (travelPlanTask != null || travelSteps != null)
-        {
-            approachIdleSince = DateTimeOffset.MinValue;
-            return false;
-        }
-
-        if (pathfinder.GetState() == PathfindingState.Moving)
-        {
-            approachIdleSince = DateTimeOffset.MinValue;
-            if (distance < approachBestDist - ApproachProgressThreshold)
-            {
-                approachBestDist = distance;
-                approachSince = DateTimeOffset.UtcNow;
-            }
-
-            return DateTimeOffset.UtcNow - approachSince >= ApproachHardTimeout;
-        }
-
-        if (approachIdleSince == DateTimeOffset.MinValue)
-        {
-            approachIdleSince = DateTimeOffset.UtcNow;
-            return false;
-        }
-
-        return DateTimeOffset.UtcNow - approachIdleSince >= ApproachIdleTimeout;
-    }
-
-    private void ResetApproachWatch()
-    {
-        lastPathDestination = null;
-        ClearTravelPlan();
-        approachTarget = null;
-        approachIdleSince = DateTimeOffset.MinValue;
-        approachSince = DateTimeOffset.MinValue;
-        approachBestDist = float.MaxValue;
+        StopWalking();
     }
 
     private void HandleOpeningReveal(PotChestFarmMemory farm)
@@ -852,20 +694,10 @@ public class FarmingPotChestsHandler
                 return;
             }
 
-            // 2D — reveal Y ≈ -500 made 3D distance ~500y and blocked open forever (#170).
-            float distance = player.Position.Distance2D(reveal.Position);
-            if (distance > OpenTreasureCofferChain.OffMeshFinishRange)
+            // 2D distance: the chest's height can read about -500, so in 3D you never got close enough.
+            if (!CloseEnoughToOpen(reveal.Position))
             {
-                if (IsApproachStuck(reveal.Position, distance))
-                {
-                    logger.Warning(
-                        "Pot treasure: stuck approaching revealed coffer at {Pos:F0} - resuming search",
-                        reveal.Position);
-                    FinishReveal(farm, markOpened: false);
-                    return;
-                }
-
-                if (!EnsurePathing(reveal.Position, allowRemount: false))
+                if (!EnsurePathing(reveal.Position, allowRemount: false, baseId: reveal.BaseId))
                 {
                     logger.Warning(
                         "Pot treasure: no navmesh at revealed coffer {Pos:F0} - resuming search",
@@ -876,10 +708,7 @@ public class FarmingPotChestsHandler
                 return;
             }
 
-            preferDirectApproach = false;
-
-            ResetApproachWatch();
-            pathfinder.Stop();
+            StopWalking();
             TryOpenChest(reveal, farm);
             return;
         }
@@ -893,8 +722,7 @@ public class FarmingPotChestsHandler
                 farm.Phase = PotChestFarmPhase.SearchingCandidates;
                 farm.PhaseStartedUtc = DateTimeOffset.UtcNow;
                 farm.SettledAtUtc = DateTimeOffset.MinValue;
-                ResetApproachWatch();
-                pathfinder.Stop();
+                StopWalking();
             }
 
             return;
@@ -909,7 +737,7 @@ public class FarmingPotChestsHandler
 
     private void FinishReveal(PotChestFarmMemory farm, bool markOpened)
     {
-        pathfinder.Stop();
+        StopWalking();
         if (markOpened)
         {
             farm.HasOpenedChest = true;
@@ -926,7 +754,6 @@ public class FarmingPotChestsHandler
         farm.ElixirAttempts = 0;
         farm.SettledAtUtc = DateTimeOffset.MinValue;
         farm.WaitingForSpawnSince = DateTimeOffset.MinValue;
-        ResetApproachWatch();
         ResumeSearchOrBlind(farm);
     }
 
@@ -1015,14 +842,8 @@ public class FarmingPotChestsHandler
                 farm.WaitingForSpawnSince = DateTimeOffset.UtcNow;
             }
 
-            if (distance > OpenTreasureCofferChain.MaxOpenAttemptDistance)
+            if (distance > OpenTreasureCofferChain.MaxOpenAttemptDistance && !ArrivedNear(pathable))
             {
-                if (IsApproachStuck(pathable, distance))
-                {
-                    SkipCurrentBlindChest(farm, chestPosition, "stuck approaching blind chest");
-                    return;
-                }
-
                 if (!EnsurePathing(chestPosition))
                 {
                     SkipCurrentBlindChest(farm, chestPosition, "no navmesh at blind chest");
@@ -1031,9 +852,15 @@ public class FarmingPotChestsHandler
                 return;
             }
 
-            preferDirectApproach = false;
-            ResetApproachWatch();
-            pathfinder.Stop();
+            if (WalkingIn(pathable, distance))
+            {
+                return;
+            }
+
+            if (trip.IsRunning)
+            {
+                StopWalking();
+            }
 
             if (DateTimeOffset.UtcNow - farm.WaitingForSpawnSince >= ChestSpawnWait)
             {
@@ -1046,24 +873,16 @@ public class FarmingPotChestsHandler
 
         farm.WaitingForSpawnSince = DateTimeOffset.MinValue;
 
-        if (distance > OpenTreasureCofferChain.OffMeshFinishRange)
+        if (!CloseEnoughToOpen(pathable))
         {
-            if (IsApproachStuck(pathable, distance))
-            {
-                SkipCurrentBlindChest(farm, pathTarget, "stuck approaching live blind chest");
-                return;
-            }
-
-            if (!EnsurePathing(pathTarget))
+            if (!EnsurePathing(pathTarget, baseId: liveChest.BaseId))
             {
                 SkipCurrentBlindChest(farm, pathTarget, "no navmesh at live blind chest");
             }
             return;
         }
 
-        preferDirectApproach = false;
-        ResetApproachWatch();
-        pathfinder.Stop();
+        StopWalking();
         TryOpenChest(liveChest, farm);
     }
 
@@ -1076,8 +895,7 @@ public class FarmingPotChestsHandler
 
         farm.WaitingForSpawnSince = DateTimeOffset.MinValue;
         farm.SettledAtUtc = DateTimeOffset.MinValue;
-        ResetApproachWatch();
-        pathfinder.Stop();
+        StopWalking();
         logger.Warning(
             "Pot treasure: {Reason} at {Pos:F0} - skipping blind chest ({Remaining} left)",
             reason,
@@ -1085,7 +903,12 @@ public class FarmingPotChestsHandler
             farm.Chests.Count);
     }
 
-    private bool EnsurePathing(Vector3 destination, bool allowRemount = true, bool skipIfOffMesh = true)
+    private bool EnsurePathing(
+        Vector3 destination,
+        bool allowRemount = true,
+        bool skipIfOffMesh = true,
+        float arriveRadius = OpenTreasureCofferChain.PreferredOpenDistance,
+        uint? baseId = null)
     {
         if (!ApplyNinjaHideGate(destination))
         {
@@ -1098,132 +921,37 @@ public class FarmingPotChestsHandler
         }
 
         float distance = player.Position.Distance2D(pathable);
-
-        if (distance <= OpenTreasureCofferChain.MaxOpenAttemptDistance)
+        if (distance <= arriveRadius)
         {
-            if (!pathfinder.IsIdle())
+            if (trip.IsRunning)
             {
-                pathfinder.Stop();
+                StopWalking();
             }
 
-            lastPathIssueAt = DateTimeOffset.MinValue;
             return true;
         }
 
-        if (TryTravelByPlan(pathable))
+        // Retry, don't skip: each pot has only this spot. MTR needs the cancel before it tries again.
+        if (trip.Failed)
         {
-            return true;
+            logger.Debug("Pot treasure: MappingTheRealm could not reach {Pos:F0} — retrying", pathable);
+            trip.Cancel();
         }
 
-        bool drifted = lastPathDestination is not { } last || last.Distance2D(pathable) > RepathDrift;
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        bool sameDestCooldown = !drifted
-            && lastPathIssueAt != DateTimeOffset.MinValue
-            && now - lastPathIssueAt < SameDestRepathCooldown;
-
-        bool parkedOnIssuedPoint = !drifted
-            && pathfinder.IsIdle()
-            && lastPathDestination is { } issued
-            && player.Position.Distance2D(issued) <= OpenTreasureCofferChain.MaxOpenAttemptDistance + 1.5f;
-
-        if (sameDestCooldown || parkedOnIssuedPoint)
+        // Switching to walking within 15 y restarted the trip and dismounted you at every pot spot.
+        if (trip.IsRunning && trip.Target.Distance2D(pathable) <= 1.5f && !hide.Required && !ninjaHide.IsStealthed)
         {
             return true;
         }
 
-        string throttleKey = $"PotChestFarm::Path::{MathF.Round(pathable.X)}::{MathF.Round(pathable.Z)}";
-        if ((pathfinder.IsIdle() || drifted) && EzThrottler.Throttle(throttleKey, 750))
-        {
-            lastPathDestination = pathable;
-            lastPathIssueAt = now;
-            // Already snapped in TreasurePathing. A second 40y floor snap pulled east Daylight
-            // Pottery pads ~30y onto unreachable mesh (#194).
-            pathfinder.PathfindAndMoveTo(new(pathable));
-        }
-
-        // Remount only for longer walks — not while already on top of a reveal,
-        // and never while Hide is required / still up (mount cancels Hide).
-        if (allowRemount && distance > 15f)
-        {
-            MaybeMount(pathable);
-        }
-
+        // Never mount for short hops or while Hide is needed: mounting cancels Hide.
+        bool mayMount = allowRemount
+                        && distance > 15f
+                        && !hide.Required
+                        && !(ninjaHide.IsStealthed && !ninjaHide.TryEndStealthForTravel(hide.StillThreatened));
+        // MTR finds no ground beside some pot chests and stopped 6 y short, so go to the chest itself.
+        trip.Go(pathable, arriveRadius, mayMount ? null : MovementOptions.OnFoot, baseId, returnFirst: mayMount);
         return true;
-    }
-
-    private bool TryTravelByPlan(Vector3 destination)
-    {
-        if (preferDirectApproach
-            || player.Position.Distance2D(destination) <= NavigationConstants.MaxDirectWalkDistance)
-        {
-            if (player.Position.Distance2D(destination) <= NavigationConstants.MaxDirectWalkDistance)
-            {
-                preferDirectApproach = false;
-            }
-
-            ClearTravelPlan();
-            return false;
-        }
-
-        if (travelPlanTarget is { } planned && planned.Distance2D(destination) > RepathDrift)
-        {
-            ClearTravelPlan();
-            preferDirectApproach = false;
-        }
-
-        if (travelPlanTask is { IsCompleted: true } finished)
-        {
-            travelPlanTask = null;
-            PathCalculationResult result = finished.IsCompletedSuccessfully
-                ? finished.Result
-                : PathCalculationResult.Failed();
-
-            if (result.RoutingFailed || result.Steps.Count == 0)
-            {
-                travelPlanTarget = null;
-                travelSteps = null;
-                preferDirectApproach = true;
-                return false;
-            }
-
-            travelSteps = result.Steps;
-            logger.Debug(
-                "Pot treasure: routing {Steps} step(s) to {Pos:F0} ({Dist:F0}y)",
-                travelSteps.Count,
-                destination,
-                player.Position.Distance2D(destination));
-        }
-
-        if (travelPlanTask != null)
-        {
-            return true;
-        }
-
-        if (travelSteps is { Count: > 0 })
-        {
-            lastPathDestination = destination;
-            lastPathIssueAt = DateTimeOffset.UtcNow;
-            activeChain = pathStepExecutor.Execute(travelSteps.Dequeue());
-            return true;
-        }
-
-        if (travelSteps != null)
-        {
-            ClearTravelPlan();
-            preferDirectApproach = true;
-            return false;
-        }
-
-        travelPlanTarget = destination;
-        travelPlanTask = pathCalculator.CalculateToPosition(destination, CandidateProbeRadius);
-        return true;
-    }
-
-    private void ClearTravelPlan()
-    {
-        travelPlanTask = null;
-        travelPlanTarget = null;
-        travelSteps = null;
     }
 
     private void TryOpenChest(IGameObject chest, PotChestFarmMemory farm)
@@ -1283,17 +1011,6 @@ public class FarmingPotChestsHandler
         return best;
     }
 
-    private Vector3 PathableTreasurePosition(Vector3 position)
-    {
-        _ = TreasurePathing.TryResolvePathable(
-            position,
-            player.Position.Y,
-            vnav,
-            skipIfOffMesh: false,
-            out Vector3 pathable);
-        return pathable;
-    }
-
     private bool TryAcquireReveal(PotChestFarmMemory farm, out IGameObject? reveal)
     {
         reveal = FindUnopenedRevealNear(player.Position);
@@ -1322,7 +1039,7 @@ public class FarmingPotChestsHandler
 
         if (reveal == null)
         {
-            // Reveals stay untargetable until in interact range — filtering on it left us idle 7y out until Cache Me expired.
+            // Pot chests can't be targeted until you are close; waiting for that left you standing 7 y away.
             IGameObject? untargetable = FindRevealNear(origin);
             if (untargetable != null
                 && player.Position.Distance2D(untargetable.Position) <= OpenTreasureCofferChain.OffMeshFinishRange
@@ -1359,106 +1076,32 @@ public class FarmingPotChestsHandler
         return chest != null && !OpenTreasureCofferChain.IsOpenedOrLooted(chest) ? chest : null;
     }
 
-    private void MaybeMount(Vector3 destination)
+    private void StopWalking()
     {
-        if (ninjaHideRequired)
-        {
-            return;
-        }
-
-        if (ninjaHide.IsStealthed
-            && !ninjaHide.TryEndStealthForTravel(StillThreatenedForRemount))
-        {
-            return;
-        }
-
-        IZone zone = zones.GetZone();
-        MountWait.TryCastIfNeeded(
-            conditions,
-            objects,
-            destination,
-            movement.ShouldAutoMount,
-            movement.PreferredMountId,
-            zone.IsInBasecamp(),
-            zone);
+        trip.Cancel();
+        pathfinder.Stop();
     }
-
-    private bool StillThreatenedForRemount() =>
-        ninjaHideRouteGate.ShouldKeepStealthForThreats(
-            objects,
-            player.Position,
-            treasureConfig.KnowledgeHideOffset,
-            treasureConfig.KnowledgeThreatExitDistance);
 
     private bool ApplyNinjaHideGate(Vector3? approachingDestination = null)
     {
-        if (!treasureConfig.UseNinjaHideOnDangerousRoutes)
-        {
-            ClearNinjaHideRequirement();
-            return true;
-        }
-
-        UpdateNinjaHideRequired(approachingDestination);
-
-        if (!ninjaHideRequired)
-        {
-            ninjaHide.RestorePreviousGearsetIfNeeded();
-            return true;
-        }
-
-        if (conditions[ConditionFlag.InCombat])
+        (float enter, float exit) = PotHideDistances();
+        if (hide.Apply(enter, exit, approachingDestination is { } dest && ShouldHideForDestination(dest)))
         {
             return true;
         }
 
-        if (ninjaHide.EnsureReady(treasureConfig.NinjaGearsetNumber))
-        {
-            if (treasureConfig.UseOccultSprintWhileHidden)
-            {
-                ninjaHide.TryOccultSprintWhileHidden();
-            }
-
-            return true;
-        }
-
-        if (!ninjaHide.CanBecomeNinja(treasureConfig.NinjaGearsetNumber))
-        {
-            if (EzThrottler.Throttle("PotChestFarm::NinjaHideNoGearset", 10000))
-            {
-                logger.Warning(
-                    "Ninja Hide is on but the gearset is not a Ninja set and you are not on Ninja — skipping Hide for this threat");
-            }
-
-            ClearNinjaHideRequirement();
-            return true;
-        }
-
-        pathfinder.Stop();
-        vnav.Stop();
+        trip.Cancel();
         return false;
+    }
+
+    private (float Enter, float Exit) PotHideDistances()
+    {
+        float enter = PotHideThreatEnterDistance();
+        return (enter, Math.Max(treasureConfig.KnowledgeThreatExitDistance, enter));
     }
 
     private float PotHideThreatEnterDistance() =>
         Math.Max(treasureConfig.KnowledgeThreatEnterDistance, PotChestHideThreatEnterFloor);
-
-    private void UpdateNinjaHideRequired(Vector3? approachingDestination = null)
-    {
-        float enter = PotHideThreatEnterDistance();
-        float exit = Math.Max(treasureConfig.KnowledgeThreatExitDistance, enter);
-        ninjaHideRequired = ninjaHideRouteGate.UpdateRequired(
-            objects,
-            player.Position,
-            ninjaHideRequired,
-            ninjaHide.IsMounted,
-            treasureConfig.KnowledgeHideOffset,
-            enter,
-            exit);
-
-        if (!ninjaHideRequired && approachingDestination is { } dest)
-        {
-            ninjaHideRequired = ShouldHideForDestination(dest);
-        }
-    }
 
     private bool ShouldHideForDestination(Vector3 destination)
     {
@@ -1483,33 +1126,6 @@ public class FarmingPotChestsHandler
         return KnowledgeThreat.TryFindThreat(objects, destination, hideAt, lead, out _, out _);
     }
 
-    private void ClearNinjaHideRequirement()
-    {
-        ninjaHideRequired = false;
-        ninjaHideRouteGate.Reset();
-    }
-
-    private void MaintainNinjaHideDuringInteract()
-    {
-        if (!treasureConfig.UseNinjaHideOnDangerousRoutes || !ninjaHideRequired)
-        {
-            return;
-        }
-
-        if (conditions[ConditionFlag.InCombat])
-        {
-            return;
-        }
-
-        UpdateNinjaHideRequired();
-        if (!ninjaHideRequired)
-        {
-            return;
-        }
-
-        _ = ninjaHide.EnsureReady(treasureConfig.NinjaGearsetNumber);
-    }
-
     private bool TryNarrowByHint(PotChestFarmMemory farm, PotTreasureHintEvent evt)
     {
         Vector3 from = farm.ElixirHintOrigin ?? evt.Origin ?? player.Position;
@@ -1524,6 +1140,23 @@ public class FarmingPotChestsHandler
             survivors = PotTreasureFilter.Narrow(
                 farm.Pool, from, evt.Direction, evt.Distance, PotTreasureFilter.OctantTolerance);
             source = "re-acquired";
+        }
+
+        // After a reload the hints can already be for the second chest, which has its own list of spots.
+        if (survivors.Count == 0 && !farm.OnRerollPool && ShouldIncludeRerolls)
+        {
+            List<PotTreasureCandidate> secondChance = PotTreasureFilter.Narrow(
+                PotTreasureFilter.BuildRerollPool(potChests.GetRerollPads(zones.GetZone())),
+                from,
+                evt.Direction,
+                evt.Distance,
+                PotTreasureFilter.OctantTolerance);
+            if (secondChance.Count > 0 && TryActivateRerollPool(farm, markOpenedChest: true, narrowImmediately: false))
+            {
+                logger.Info("Pot treasure: hint only matches second-chance spots — switching to them");
+                survivors = secondChance;
+                source = "matched second-chance";
+            }
         }
 
         if (survivors.Count == 0)
@@ -1584,6 +1217,23 @@ public class FarmingPotChestsHandler
         logger.Info(
             "Pot treasure: second chest offered — switching to {Count} second-chance location(s)",
             farm.Pool.Count);
+        DrinkElixirForSecondChance(farm);
+    }
+
+    // The first chest used up the elixir tries, so the second one was searched without hints.
+    private void DrinkElixirForSecondChance(PotChestFarmMemory farm)
+    {
+        if (farm.Mode != PotChestFarmMode.Smart)
+        {
+            return;
+        }
+
+        StopWalking();
+        farm.Phase = PotChestFarmPhase.ElixirAtCenter;
+        farm.PhaseStartedUtc = DateTimeOffset.UtcNow;
+        farm.SettledAtUtc = DateTimeOffset.MinValue;
+        farm.ElixirAttempts = 0;
+        farm.ElixirHintOrigin = null;
     }
 
     private bool EnsureSecondChancePool(PotChestFarmMemory farm)
@@ -1610,6 +1260,7 @@ public class FarmingPotChestsHandler
         logger.Info(
             "Pot treasure: first coffer opened — locking search to {Count} second-chance location(s)",
             farm.Pool.Count);
+        DrinkElixirForSecondChance(farm);
         return true;
     }
 
@@ -1636,8 +1287,6 @@ public class FarmingPotChestsHandler
             farm.NarrowTo(reroll);
         }
 
-        ResetApproachWatch();
-        ClearTravelPlan();
         return true;
     }
 
@@ -1650,7 +1299,7 @@ public class FarmingPotChestsHandler
     }
 
     private bool ShouldIncludeRerolls =>
-        context.IsPotsAndTreasure || potsConfig.ShouldFarmRerollPotChests;
+        context.IsPotsAndTreasure || automatorConfig.ShouldFarmRerollPotChests;
 
     private void FallBackToBlind(PotChestFarmMemory farm)
     {
@@ -1728,10 +1377,7 @@ public class FarmingPotChestsHandler
         authoredSpots.AddRange(potChests.GetRerollPads(zone).Select(c => c.Position));
 
         foreignSpots.Clear();
-        foreignSpots.AddRange(
-            zone.GetTreasureData()
-                .Where(t => t.Position.HasValue)
-                .Select(t => t.Position!.Value));
+        foreignSpots.AddRange(zone.GetTreasureData().Select(t => t.Position));
     }
 
     private void RefreshTickChests(PotChestFarmMemory farm)
@@ -1749,6 +1395,16 @@ public class FarmingPotChestsHandler
 
             if (PotTreasureIds.RevealCofferBaseIds.Contains(obj.BaseId))
             {
+                if (!PotTreasureIds.IsNearOwnReveal(obj.Position, hints.OwnRevealAt, RevealSearchRadius))
+                {
+                    if (EzThrottler.Throttle("PotChestFarm::OtherPlayersChest", 30000))
+                    {
+                        logger.Debug("Pot treasure: ignoring a chest at {Pos:F0} that is not ours (no reveal message there)", obj.Position);
+                    }
+
+                    continue;
+                }
+
                 if (PotTreasureFilter.IsOnAuthoredPotSpot(obj.Position, authoredSpots, foreignSpots))
                 {
                     tickReveals.Add(obj);
@@ -1762,11 +1418,18 @@ public class FarmingPotChestsHandler
                 continue;
             }
 
+            // A normal coffer near a pot spot was opened and uploaded as the pot chest.
+            if (data.GetExcelSheet<Lumina.Excel.Sheets.Treasure>().TryGetRow(obj.BaseId, out Lumina.Excel.Sheets.Treasure row)
+                && TreasureCoffer.IsBronzeOrSilverSgb(row.SGB.RowId))
+            {
+                continue;
+            }
+
             tickChests.Add(obj);
         }
     }
 
-    // Distance2D — reveal objects can sit at a bogus Y, so 3D compares miss them (#170).
+    // 2D distance: a pot chest's height can be wrong, and 3D then misses it.
     private IGameObject? FindChestNear(Vector3 position) =>
         GameObjectNearest.Find2D(tickChests, position, ChestSearchRadius);
 

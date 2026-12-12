@@ -4,8 +4,8 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using Ocelot.Chain;
 using Ocelot.Chain.Extensions;
-using Ocelot.Extensions;
 using Ocelot.Lifecycle;
+using Ocelot.Services.Logger;
 
 namespace BOCCHI.Services;
 
@@ -14,17 +14,27 @@ public class SupportJobChanger
     IChainManager chainManager,
     ISupportJobFactory supportJobs,
     IObjectTable objects,
-    ICondition conditions
+    ICondition conditions,
+    ILogger<SupportJobChanger> logger
 ) : ISupportJobChanger, IOnUpdate
 {
     private Task<ChainResult>? task;
 
+    private SupportJobId target;
+
     public void Update()
     {
-        if (task?.IsCompleted == true)
+        if (task?.IsCompleted != true)
         {
-            task = null;
+            return;
         }
+
+        if (task.IsCompletedSuccessfully && task.Result is { IsSuccess: false, IsCanceled: false } result)
+        {
+            logger.Warning("Phantom job change to {Job} did not go through: {Reason}", target, result.ErrorMessage ?? "unknown");
+        }
+
+        task = null;
     }
 
     public void Change(SupportJobId id)
@@ -39,12 +49,12 @@ public class SupportJobChanger
             return;
         }
 
-        if (objects.LocalPlayer is not { } player)
+        if (objects.LocalPlayer is null)
         {
             return;
         }
 
-        SupportJob job = supportJobs.Create(id);
+        target = id;
 
         task = chainManager.ExecuteAsync(chains =>
         {
@@ -55,8 +65,9 @@ public class SupportJobChanger
                     "SupportJobChanger::CheckCurrentJob"
                 )
                 .Then(_ => PublicContentOccultCrescent.ChangeSupportJob((byte)id), "SupportJobChanger::Change")
+                // Compare ids: looking the job up by name never matched Phantom Dancer.
                 .WaitUntil(
-                    _ => ValueTask.FromResult(player.StatusList.Has(job.StatusId)),
+                    _ => ValueTask.FromResult(supportJobs.TryGetCurrent(out SupportJob now) && now.Id == id),
                     TimeSpan.FromSeconds(5),
                     TimeSpan.FromMilliseconds(250),
                     "SupportJobChanger::WaitForChange"

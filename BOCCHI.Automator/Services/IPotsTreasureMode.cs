@@ -4,6 +4,7 @@ public enum PotsTreasurePhase
 {
     Off,
     Hunting,
+    HuntingCarrots,
     DoingPots
 }
 
@@ -15,7 +16,7 @@ public interface IPotsTreasureMode : Ocelot.Lifecycle.IOnUpdate
 
     PotsTreasurePhase Phase { get; }
 
-    void Toggle();
+    void Toggle(bool carrots = false);
 
     void Pause();
 
@@ -27,7 +28,6 @@ public interface IPotsTreasureMode : Ocelot.Lifecycle.IOnUpdate
 
     bool StartManagedFromFarmer();
 
-    /// <summary>Timed Mob Farmer hunt as Pots &amp; Treasure (pots interrupt the route).</summary>
     bool StartManagedHuntFromFarmer();
 
     void StopManagedFromFarmer();

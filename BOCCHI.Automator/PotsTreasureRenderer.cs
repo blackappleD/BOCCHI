@@ -9,7 +9,6 @@ using BOCCHI.Common.UI;
 using BOCCHI.Treasure;
 using BOCCHI.Treasure.Services;
 using Dalamud.Bindings.ImGui;
-using Ocelot.Extensions;
 using Ocelot.Services.Translation;
 using Ocelot.Windows;
 
@@ -19,6 +18,7 @@ public class PotsTreasureRenderer
 (
     Func<IPotsTreasureMode> potsTreasureFactory,
     ITreasureHunter hunter,
+    ICarrotHunter carrotHunter,
     TreasureConfig treasureConfig,
     UIConfig uiConfig,
     EventDropIconRenderer eventDrops,
@@ -43,6 +43,17 @@ public class PotsTreasureRenderer
             if (ImGui.Button(translator.T(".automation.pots_treasure.start")))
             {
                 PotsTreasure.Toggle();
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button(translator.T(".automation.pots_treasure.start_carrots")))
+            {
+                PotsTreasure.Toggle(carrots: true);
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(translator.T(".automation.pots_treasure.start_carrots_tooltip"));
             }
         }
         else
@@ -93,9 +104,10 @@ public class PotsTreasureRenderer
         }
 
         ImGui.Spacing();
-        BocchiUi.LabelledValue(
-            translator.T(".automation.pots_treasure.phase"),
-            translator.T($".automation.pots_treasure.phases.{PotsTreasure.Phase.ToString().ToSnakeCase()}"));
+        if (PotsTreasure.Phase == PotsTreasurePhase.HuntingCarrots)
+        {
+            BocchiUi.LabelledValue(translator.T(".treasure.fortune_carrots"), carrotHunter.FortuneCarrotsRemaining.ToString());
+        }
 
         if (PotsTreasure.Phase == PotsTreasurePhase.Hunting && !hunter.Running && !PotsTreasure.Paused)
         {
@@ -157,13 +169,14 @@ public class PotsTreasureRenderer
         ZoneId zoneId = zone.ZoneId;
         foreach (Fate fate in potFates)
         {
-            string details = $"{fate.State} {fate.Progress}% · #{fate.Id.Value}";
+            string details = $"{FateStateText.For(translator, fate)} {fate.Progress}% · #{fate.Id.Value}";
             if (fate.TimeRemainingSeconds > 0)
             {
                 details += $" · {TimeSpan.FromSeconds(fate.TimeRemainingSeconds):mm\\:ss}";
             }
 
             ActivitySnapshotRenderer.RenderCompactWithActions(
+                translator,
                 navigation,
                 fate.Name,
                 details,
@@ -177,5 +190,5 @@ public class PotsTreasureRenderer
         }
     }
 
-    public bool ShouldRender() => uiConfig.ShowPotsTreasureSection;
+    public bool ShouldRender() => true;
 }

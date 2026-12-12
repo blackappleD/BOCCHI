@@ -1,13 +1,25 @@
 using BOCCHI.Common.Data.Zones;
+using BOCCHI.Common.Services.Paths;
 using Dalamud.Plugin.Services;
 using Ocelot.Chain;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Services.Pathfinding;
 using System.Numerics;
+using ECommonsPlayer = ECommons.GameHelpers.Player;
 
 namespace BOCCHI.Common.Data.Aethernet;
 
-public sealed class CampReturnSession(string chainPrefix)
+public sealed class CampReturnSession(
+    string chainPrefix,
+    MappingTheRealmTrip walk,
+    IChainFactory chains,
+    IChainManager chainManager,
+    IZoneProvider zones,
+    ICondition conditions,
+    IGameGui gui,
+    IPathfinder pathfinder,
+    IVNavmeshIpc vnav)
 {
     public enum TickResult
     {
@@ -20,8 +32,9 @@ public sealed class CampReturnSession(string chainPrefix)
 
     public bool HasChain => chain is not null;
 
-    public void Cancel(IChainManager chainManager, IPathfinder pathfinder, IVNavmeshIpc vnav)
+    public void Cancel()
     {
+        walk.Cancel();
         if (chain is null)
         {
             return;
@@ -33,22 +46,19 @@ public sealed class CampReturnSession(string chainPrefix)
         vnav.Stop();
     }
 
-    public void Detach() => chain = null;
+    public void Detach()
+    {
+        walk.Cancel();
+        chain = null;
+    }
 
     public TickResult Tick(
-        IZone zone,
-        Vector3 playerPosition,
         bool blockedFromReturn,
-        IZoneProvider zones,
-        ICondition conditions,
-        IGameGui gui,
-        IPathfinder pathfinder,
-        IVNavmeshIpc vnav,
-        IChainManager chainManager,
-        IChainFactory chains,
         bool waitForPathfindIdleOnArrive = false,
         Action? onCombatWalk = null)
     {
+        IZone zone = zones.GetZone();
+        Vector3 playerPosition = ECommonsPlayer.Position;
         if (zone.IsInBasecamp() && chain is null)
         {
             return waitForPathfindIdleOnArrive && vnav.IsPathfinding()
@@ -65,13 +75,13 @@ public sealed class CampReturnSession(string chainPrefix)
             }
 
             onCombatWalk?.Invoke();
-            EnsureWalkTowardCamp(zone, playerPosition, vnav);
+            EnsureWalkTowardCamp(zone, playerPosition);
             return TickResult.InProgress;
         }
 
         if (chain is not null)
         {
-            // Do not vnav.Stop() while the Return chain owns movement — that stuttered every tick.
+            // Don't call vnav.Stop() while Return is running; it stuttered every tick.
             if (!chain.IsCompleted)
             {
                 return TickResult.InProgress;
@@ -91,6 +101,7 @@ public sealed class CampReturnSession(string chainPrefix)
                 : TickResult.Arrived;
         }
 
+        walk.Cancel();
         pathfinder.Stop();
         vnav.Stop();
         chain = chainManager.Manage(
@@ -104,12 +115,18 @@ public sealed class CampReturnSession(string chainPrefix)
         return TickResult.InProgress;
     }
 
-    public static void EnsureWalkTowardCamp(IZone zone, Vector3 playerPosition, IVNavmeshIpc vnav)
+    private void EnsureWalkTowardCamp(IZone zone, Vector3 playerPosition)
     {
-        Vector3 standOff = zone.GetMainAetheryte().GetCampStandOffPosition(playerPosition);
-        if (!vnav.IsRunning() && !vnav.IsPathfinding())
+        // The stand-off point moves with you; replacing a running walk every tick restarts it.
+        if (walk.IsRunning)
         {
-            vnav.PathfindAndMoveCloseTo(standOff, false, AethernetNavigation.PathfindArrivalRadius);
+            return;
         }
+
+        walk.Cancel();
+        walk.Go(
+            zone.GetMainAetheryte().GetCampStandOffPosition(playerPosition),
+            AethernetNavigation.PathfindArrivalRadius,
+            MovementOptions.OnFoot);
     }
 }

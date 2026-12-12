@@ -1,9 +1,15 @@
+using BOCCHI.Common.Services.Paths;
 using System.Numerics;
 
 namespace BOCCHI.Treasure.Hunt;
 
 public static class HuntDistances
 {
+    public const float SpotArrivalRadius = 25f;
+
+    public static float ArrivalRadius(uint? baseId) =>
+        baseId != null ? ChainRecipes.OpenTreasureCofferChain.PreferredOpenDistance : SpotArrivalRadius;
+
     public const float MatchRadius = 120f;
 
     public const float MatchRadiusSq = MatchRadius * MatchRadius;
@@ -18,15 +24,10 @@ public static class HuntDistances
 
     public const float EmptyPadEarlySkipRadius = 60f;
 
-    public const float SameFloorVerticalTolerance = 12f;
+    public const float SameFloorVerticalTolerance = MappingTheRealmTrip.SameFloorHeight;
 
     public static bool IsSameFloor(Vector3 a, Vector3 b) =>
         MathF.Abs(a.Y - b.Y) <= SameFloorVerticalTolerance;
-
-    public const float ShelfSeparationYalms = 40f;
-
-    public static bool IsSeparatedShelf(Vector3 a, Vector3 b) =>
-        MathF.Abs(a.Y - b.Y) > ShelfSeparationYalms;
 
     public const float EmptyPadRegionTrustRadiusSq = LayoutProximityRadius * LayoutProximityRadius;
 
@@ -37,10 +38,6 @@ public static class HuntDistances
     public const float BunnyInteractRadius = UseRadius;
 
     public const float DismountRadius = 15f;
-
-    public const float StuckNearRadius = 3.5f;
-
-    public static readonly TimeSpan StuckNearTimeout = TimeSpan.FromSeconds(6);
 
     public const float NearbyLiveDivertRange = MatchRadius;
 

@@ -1,12 +1,13 @@
 using BOCCHI.Common.Config.Fields;
 using Newtonsoft.Json;
+using Dalamud.Interface;
 using Ocelot.Config;
 using Ocelot.Config.Fields;
 
 namespace BOCCHI.Common.Config;
 
 [Serializable]
-[ConfigGroup("shopping", GroupOrder = 25)]
+[ConfigGroup("shopping", GroupOrder = 25, Heading = "activities", Icon = FontAwesomeIcon.ShoppingCart)]
 public class ShoppingConfig : IAutoConfig
 {
     public const string DefaultGatherBuddyListName = "新月岛";

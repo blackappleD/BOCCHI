@@ -5,120 +5,62 @@ using BOCCHI.Common.Data.Fates;
 using BOCCHI.Common.Data.Goals;
 using BOCCHI.Common.Data.Paths;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
-using BOCCHI.Common.Data.Zones.Graph.Traversal;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.Services.Paths;
 using BOCCHI.Treasure.Services;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using Ocelot.Extensions;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Services.Logger;
-using Ocelot.Services.Pathfinding;
 using System.Numerics;
 
 namespace BOCCHI.Automator.Services.Paths;
 
 public class PathCalculator
 (
-    IPathfinder pathfinder,
     IObjectTable objects,
     IZoneProvider zones,
     IFateRepository fates,
     IFateContext fateContext,
     AutomatorConfig config,
-    MovementConfig movement,
     IFramework framework,
+    ICondition conditions,
     CriticalEncounterGeometry geometry,
     IVNavmeshIpc vnav,
     ILogger<PathCalculator> logger
 ) : IPathCalculator
 {
-    public Task<PathCalculationResult> Calculate(IGoal goal) => Calculate(goal, allowAutoRebuild: true);
+    // One seed per session: you keep your spot in a CE when the route is planned again, and players don't share one.
+    private static readonly int SessionSeed = Random.Shared.Next();
 
-    public async Task<PathCalculationResult> CalculateToPosition(Vector3 destination, float arrivalRange)
-    {
-        if (objects.LocalPlayer is not { } player)
-        {
-            return PathCalculationResult.NoTravelNeeded();
-        }
-
-        // After an await this may run off the framework thread, where the player object must not be read.
-        Vector3 from = player.Position;
-
-        IZone zone = zones.GetZone();
-        if (!zone.IsOccultCrescentZone())
-        {
-            return PathCalculationResult.NoTravelNeeded();
-        }
-
-        bool preferReturn = IsReturnPreferredNow();
-        float distance = from.Distance2D(destination);
-        if (distance <= arrivalRange)
-        {
-            return PathCalculationResult.NoTravelNeeded();
-        }
-
-        ZoneGraph graph = await zone.GetGraph();
-
-        Node goalNode = new()
-        {
-            Type = NodeType.PotChest,
-            Position = destination,
-        };
-
-        List<PathStep> steps = await FindResolvedPathSteps(
-            graph,
-            zone,
-            from,
-            goalNode,
-            distance > NavigationConstants.MaxDirectWalkDistance,
-            preferReturn);
-
-        if (steps.Count == 0)
-        {
-            logger.Debug("No route to {Pos:F0} ({Dist:F0}y) — caller falls back to walking", destination, distance);
-            return PathCalculationResult.Failed();
-        }
-
-        logger.Debug(
-            "Position path planned: {Count} step(s) toward {Pos:F0} ({Dist:F0}y)",
-            steps.Count,
-            destination,
-            distance);
-
-        return PathCalculationResult.Planned(steps);
-    }
-
-    private async Task<PathCalculationResult> Calculate(IGoal goal, bool allowAutoRebuild)
+    public Task<PathCalculationResult> Calculate(IGoal goal)
     {
         try
         {
-            return await CalculateCore(goal, allowAutoRebuild);
+            return Task.FromResult(CalculateCore(goal));
         }
         catch (Exception ex)
         {
             logger.Error(ex, "Path calculation faulted for {Goal}", goal.GoalType);
-            return PathCalculationResult.Failed();
+            return Task.FromResult(PathCalculationResult.Failed());
         }
     }
 
-    private async Task<PathCalculationResult> CalculateCore(IGoal goal, bool allowAutoRebuild)
+    private PathCalculationResult CalculateCore(IGoal goal)
     {
         if (objects.LocalPlayer is not { } player)
         {
-            logger.Debug("Path for {Goal}: no player", goal.GoalType);
             return PathCalculationResult.NoTravelNeeded();
         }
 
-        // After an await this may run off the framework thread, where the player object must not be read.
         Vector3 from = player.Position;
+        OccultCrescentHelper.SnapshotAethernetUnlocks();
 
         IZone zone = zones.GetZone();
         if (!zone.IsOccultCrescentZone())
         {
-            logger.Debug("Path for {Goal}: not in Occult Crescent", goal.GoalType);
             return PathCalculationResult.NoTravelNeeded();
         }
 
@@ -133,36 +75,23 @@ public class PathCalculator
         }
 
         bool preferReturn = IsReturnPreferredNow();
-        ZoneGraph graph = await zone.GetGraph();
-
-        Node goalNode;
-        try
+        if (GetGoalPosition(goal, zone) is not { } goalPosition)
         {
-            goalNode = GetGoalNode(goal, graph);
-        }
-        catch (Exception ex)
-        {
-            logger.Error(ex, "Failed to resolve goal node");
-            return await AutoRebuildAndRetry(zone, goal, allowAutoRebuild, "missing activity node");
+            logger.Error("No zone data for {Goal}", goal.GoalType);
+            return PathCalculationResult.Failed();
         }
 
-        Node pathGoal = goalNode;
+        Vector3 pathGoal = goalPosition;
         Vector3? potPrepositionStandOff = null;
         if (goal.GoalType is FateGoal liveFateGoal
             && fates.Snapshot().FirstOrDefault(f => f.Id.Value == liveFateGoal.id.Value) is { } liveFate)
         {
-            pathGoal = new Node
-            {
-                Id = goalNode.Id,
-                Type = goalNode.Type,
-                Position = liveFate.Position,
-                Metadata = goalNode.Metadata
-            };
+            pathGoal = liveFate.Position;
         }
         else if (goal.GoalType is FateGoal potPreposition
                  && zone.IsPotFate(potPreposition.id.Value))
         {
-            potPrepositionStandOff = NavigationApproach.GetPotPrepositionPosition(goalNode.Position, from);
+            potPrepositionStandOff = NavigationApproach.GetPotPrepositionPosition(goalPosition, from);
         }
 
         float ceCombatRadius = 0f;
@@ -170,18 +99,15 @@ public class PathCalculator
         Vector3? ceWaitCenter = null;
         float ceStandRadius = 0f;
         int ceId = 0;
-        Vector3 ceStaging = pathGoal.Position;
+        Vector3 ceStaging = pathGoal;
         if (goal.GoalType is CriticalEncounterGoal ceGoalForRadius)
         {
             ceId = ceGoalForRadius.id.Value;
             ActivityData? authoredCe = zone.GetCriticalEncounterData()
                 .FirstOrDefault(a => a.Id == ceId);
-            Vector3 authoredStaging = authoredCe?.Position ?? pathGoal.Position;
+            Vector3 authoredStaging = authoredCe?.Position ?? pathGoal;
             ceStaging = authoredStaging;
-            if (geometry.TryResolveForAuthored(
-                    ceGoalForRadius.id.Value,
-                    authoredStaging,
-                    out string resolveDetail) is { Radius: > 0 } area)
+            if (geometry.TryGet(ceGoalForRadius.id.Value, out string resolveDetail) is { } area)
             {
                 ceShape = NavigationConstants.ResolveCriticalEncounterShape(
                     zone,
@@ -198,21 +124,18 @@ public class PathCalculator
                     authoredCe?.CombatRadius);
                 ceWaitCenter = sanitizedCenter;
                 ceCombatRadius = sizeOk;
-                zone.ApplyCriticalEncounterCombat(ceGoalForRadius.id.Value, ceCombatRadius, ceShape);
                 logger.Debug(
                     "CE {Id} path goal at authored {Pos:F0} ({Shape}, combat radius {Radius:F0}, wait centre {Center:F0}{Note})",
                     ceGoalForRadius.id.Value,
-                    pathGoal.Position,
+                    pathGoal,
                     ceShape,
                     ceCombatRadius,
                     ceWaitCenter.Value,
-                    rejected || resolveDetail.StartsWith("alternate", StringComparison.Ordinal)
-                        ? $", {resolveDetail}"
-                        : "");
+                    rejected ? $", {resolveDetail}" : "");
             }
         }
 
-        Vector3 arrivalCheck = potPrepositionStandOff ?? pathGoal.Position;
+        Vector3 arrivalCheck = potPrepositionStandOff ?? pathGoal;
         float distanceToGoal = from.Distance2D(arrivalCheck);
         bool insideCeWait = ceCombatRadius > 0f && (
             (ceWaitCenter is { } waitCenter
@@ -222,7 +145,7 @@ public class PathCalculator
                  ceShape,
                  from))
             || NavigationConstants.IsInsideCriticalEncounterWaitArea(
-                pathGoal.Position,
+                pathGoal,
                 ceCombatRadius,
                 ceShape,
                 from));
@@ -239,13 +162,15 @@ public class PathCalculator
             return PathCalculationResult.NoTravelNeeded();
         }
 
-        List<PathStep> resolvedSteps = await FindResolvedPathSteps(
-            graph,
-            zone,
+        List<PathStep> resolvedSteps = Plan(
             from,
             pathGoal,
-            !insideCeWait && distanceToGoal > NavigationConstants.MaxDirectWalkDistance,
-            preferReturn);
+            zone.GetStartingPosition(),
+            preferReturn,
+            ceCombatRadius,
+            ceShape,
+            ceStandRadius,
+            MappingTheRealmRoute.UnlockedShards(zone));
 
         if (potPrepositionStandOff is { } standOff)
         {
@@ -259,11 +184,11 @@ public class PathCalculator
                     NavigationConstants.CriticalEncounterPaddedRadius(ceCombatRadius, ceShape),
                     ceShape);
                 Vector3 approach = NavigationApproach.GetCriticalEncounterApproachPosition(
-                    waitAt, red, ceShape, ceStandRadius, stableSeed: ceId);
+                    waitAt, red, ceShape, ceStandRadius, stableSeed: HashCode.Combine(ceId, SessionSeed));
                 if (TryResolveCriticalEncounterPathfindTarget(
                         approach,
                         waitAt,
-                        pathGoal.Position,
+                        pathGoal,
                         from,
                         out Vector3 pathTarget))
                 {
@@ -281,50 +206,40 @@ public class PathCalculator
                 }
                 else
                 {
-                    // Keep DirectWalk's last target — rewriting to an off-mesh wait centre
-                    // cancel/replans forever (Eternal Watch Y~1.22 under the platform).
+                    // Going for a wait spot off the mesh plans forever (Eternal Watch), so keep the planned route.
                     logger.Debug(
                         "CE approach off-mesh at {Approach:F0} — keeping planned path toward {Goal:F0}",
                         approach,
-                        pathGoal.Position);
+                        pathGoal);
                 }
             }
             catch (Exception ex)
             {
-                // vnav snap IPC can fault mid-rewrite; keep the graph plan so we do not
-                // surface RoutingFailed after calculators already found a cost.
+                // vnavmesh can throw here; keep the planned route instead of failing.
                 logger.Warning(
                     ex,
                     "CE approach rewrite failed — keeping planned path toward {Goal:F0}",
-                    pathGoal.Position);
+                    pathGoal);
             }
         }
 
-        int stepsBeforeTeleportOnlyStrip = resolvedSteps.Count;
+        // MTR finds no ground at some FATE centres (A Delicate Balance); without a wider second try the FATE is skipped.
+        if (goal.GoalType is FateGoal && potPrepositionStandOff == null
+            && resolvedSteps.FindLastIndex(step => step.PathStepData is Pathfind) is var last and >= 0
+            && resolvedSteps[last].PathStepData is Pathfind travel)
+        {
+            resolvedSteps[last] = new PathStep
+            {
+                PathStepData = travel with { RetryRange = NavigationConstants.FateRetryArrivalRadius },
+                Kind = PathStepKind.Pathfind,
+            };
+        }
+
         if (config.StopAfterReturn)
         {
             resolvedSteps = resolvedSteps
                 .Where(step => step.Kind != PathStepKind.Pathfind)
                 .ToList();
-            logger.Debug("TeleportOnlyTravel: {Count} step(s) after dropping pathfinds", resolvedSteps.Count);
-        }
-
-        if (resolvedSteps.Count == 0)
-        {
-            if (config.StopAfterReturn && stepsBeforeTeleportOnlyStrip > 0)
-            {
-                logger.Debug(
-                    "Path planned: 0 step(s) toward {Pos:F0} ({Dist:F0}y) after teleport-only strip",
-                    arrivalCheck,
-                    distanceToGoal);
-                return PathCalculationResult.Planned([]);
-            }
-
-            logger.Error(
-                "No route to {Pos:F0} ({Dist:F0}y) — zone path map may be incomplete",
-                arrivalCheck,
-                distanceToGoal);
-            return await AutoRebuildAndRetry(zone, goal, allowAutoRebuild, "no route to activity");
         }
 
         logger.Debug(
@@ -336,63 +251,13 @@ public class PathCalculator
         return PathCalculationResult.Planned(resolvedSteps);
     }
 
-    private async Task<PathCalculationResult> AutoRebuildAndRetry(
-        IZone zone,
-        IGoal goal,
-        bool allowAutoRebuild,
-        string reason)
+    private static Vector3? GetGoalPosition(IGoal goal, IZone zone) => goal.GoalType switch
     {
-        if (!allowAutoRebuild)
-        {
-            return PathCalculationResult.Failed();
-        }
-
-        logger.Warning("Auto-rebuilding zone path map ({Reason}) and retrying once", reason);
-        zone.InvalidateGraph(reason);
-        await zone.GetGraph();
-        return await Calculate(goal, allowAutoRebuild: false);
-    }
-
-    private Node GetGoalNode(IGoal goal, ZoneGraph graph)
-    {
-        return goal.GoalType switch
-        {
-            CriticalEncounterGoal(var id) => GetActivityNode(id.Value, graph, NodeType.CriticalEncounter),
-            FateGoal(var id) => GetActivityNode(id.Value, graph, NodeType.NormalFate, NodeType.PotFate),
-            ForkedTowerGoal => GetForkedTowerNode(),
-            var _ => throw new ArgumentOutOfRangeException()
-        };
-    }
-
-    // The tower pad is not an authored activity, so it has no graph node — route to it like any position.
-    private Node GetForkedTowerNode()
-    {
-        if (zones.GetZone().ForkedTowerEntrance is not { } entrance)
-        {
-            throw new InvalidOperationException("Zone has no Forked Tower entrance");
-        }
-
-        return new Node
-        {
-            Type = NodeType.CriticalEncounter,
-            Position = entrance,
-        };
-    }
-
-    private Node GetActivityNode(int id, ZoneGraph graph, params NodeType[] types)
-    {
-        List<Node> nodes = graph.GetNodesByTypes(types).Where(n =>
-        {
-            if (n.Metadata is not ActivityNodeMetadata meta)
-            {
-                return false;
-            }
-
-            return meta.Id == id;
-        }).ToList();
-
-        return nodes.Count == 0 ? throw new InvalidOperationException("No nodes for Activity") : nodes.First();
-    }
+        CriticalEncounterGoal(var id) => zone.GetCriticalEncounterData().FirstOrDefault(a => a.Id == id.Value)?.Position,
+        FateGoal(var id) => zone.GetNormalFateData().Concat(zone.GetPotFateData()).FirstOrDefault(a => a.Id == id.Value)?.Position,
+        ForkedTowerGoal => zone.ForkedTowerEntrance,
+        var _ => null
+    };
 
     private bool IsWithinFateAiHandoff(Vector3 player, FateId id)
     {
@@ -407,29 +272,9 @@ public class PathCalculator
         return NavigationConstants.IsWithinFateAiHandoff(toCenter, nearest);
     }
 
-    // Action state is only safe to read on the framework thread; a retry after an await may not be on it.
+    // Action state is only safe to read on the framework thread.
     private bool IsReturnPreferredNow() =>
-        movement.PreferReturnOverShardWalk && framework.IsInFrameworkUpdateThread && OccultReturn.CanCast();
-
-    private async Task<List<PathStep>> FindResolvedPathSteps(
-        ZoneGraph graph,
-        IZone zone,
-        Vector3 from,
-        Node goal,
-        bool addReturnCalculator,
-        bool preferReturn)
-    {
-        GraphTraverser traverser = new(graph, pathfinder, logger);
-        foreach (IGraphCandidateCalculator calculator in RouteOptions.Calculators(addReturnCalculator, preferReturn))
-        {
-            traverser.AddCalculator(calculator);
-        }
-
-        List<PathStep> steps = await traverser.FindPath(from, goal);
-        return steps
-            .Select(step => AethernetNavigation.ResolveAetherytePathStep(step, zone, from))
-            .ToList();
-    }
+        framework.IsInFrameworkUpdateThread && !conditions[ConditionFlag.InCombat] && OccultReturn.CanCastSoon();
 
     private bool TryResolveCriticalEncounterPathfindTarget(
         Vector3 approach,
@@ -489,5 +334,25 @@ public class PathCalculator
 
         float range = steps[lastPathfind].PathStepData is Pathfind(_, var r) ? r : 0f;
         steps[lastPathfind] = PathStep.Pathfind(destination, range);
+    }
+
+    public static bool ShouldReturnFirst(Vector3 from, Vector3 goal, Vector3? camp, bool preferReturn, IEnumerable<Vector3>? shards = null) =>
+        preferReturn && MappingTheRealmRoute.ShouldReturnFirst(from, goal, camp, shards);
+
+    public static List<PathStep> Plan(
+        Vector3 from,
+        Vector3 goal,
+        Vector3 camp,
+        bool preferReturn,
+        float ceCombatRadius = 0f,
+        ActivityAreaShape ceShape = ActivityAreaShape.Circle,
+        float ceStandRadius = 0f,
+        IEnumerable<Vector3>? shards = null)
+    {
+        bool returnFirst = ShouldReturnFirst(from, goal, camp, preferReturn, shards);
+        PathStep travel = PathStep.Pathfind(
+            NavigationApproach.ResolveActivityApproach(goal, returnFirst ? camp : from, ceCombatRadius, ceShape, ceStandRadius),
+            NavigationConstants.EventArrivalRadius);
+        return returnFirst ? [PathStep.Return(), travel] : [travel];
     }
 }

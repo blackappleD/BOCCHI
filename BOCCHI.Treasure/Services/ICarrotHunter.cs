@@ -7,8 +7,6 @@ public enum CarrotHuntPhase
     UsingItem = 2,
     WaitingForBunny = 3,
     OpeningBunny = 4,
-    ApproachingAetheryte = 5,
-    Teleporting = 6,
     Returning = 7
 }
 
@@ -29,6 +27,8 @@ public interface ICarrotHunter
     bool IsVnavReady { get; }
 
     void Toggle();
+
+    bool StartManaged();
 
     void Pause();
 

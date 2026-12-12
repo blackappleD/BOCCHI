@@ -1,6 +1,5 @@
 using BOCCHI.Automator.Services;
 using BOCCHI.Common.Data.OccultCrescent;
-using BOCCHI.Common.Data.Paths;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
@@ -12,6 +11,7 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using Ocelot.Actions;
 using Ocelot.Chain;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Logger;
@@ -25,6 +25,7 @@ public sealed unsafe class CombatPathfindCancelService
     IClientState client,
     IPathfinder pathfinder,
     IVNavmeshIpc vnav,
+    IMappingTheRealmIpc mtr,
     IChainManager chains,
     IAutomatorMemory memory,
     IAutomator automator,
@@ -122,6 +123,12 @@ public sealed unsafe class CombatPathfindCancelService
             return false;
         }
 
+        // Only cancel BOCCHI's own trip, not your own walking or another plugin's.
+        if (!memory.TryRemember<GoalMemory>(out GoalMemory _) && !memory.TryRemember<GoalPathStepMemory>(out GoalPathStepMemory _))
+        {
+            return false;
+        }
+
         PathfindingState state = pathfinder.GetState();
         return state is PathfindingState.Moving or PathfindingState.Pathfinding
                || vnav.IsRunning()
@@ -142,6 +149,7 @@ public sealed unsafe class CombatPathfindCancelService
     private bool ActivityOwnsMovement() =>
         memory.TryRemember<SuspendTravelForActivityMemory>(out SuspendTravelForActivityMemory _)
         || memory.TryRemember<CommittedFateMemory>(out CommittedFateMemory _)
+        || memory.TryRemember<PotChestFarmMemory>(out PotChestFarmMemory _)
         || fates.IsInFate()
         || criticalEncounters.IsInCriticalEncounter()
         || farmerFactory().Running
@@ -150,21 +158,13 @@ public sealed unsafe class CombatPathfindCancelService
 
     private void CancelPathfinding()
     {
-        // Don't abort aethernet Teleport mid-hop, or the Pathfind onto the pad before it —
-        // combat while walking to the camp pad was dropping Return→TP and remounting (#174).
-        if (memory.TryRemember<GoalPathStepMemory>(out GoalPathStepMemory path)
-            && path.IsApproachingAethernetTeleport())
-        {
-            return;
-        }
-
         logger.Debug("Combat action used — canceling pathfinding");
         pathfinder.Stop();
         vnav.Stop();
+        mtr.Stop();
         chains.CancelWhere(name =>
             name.StartsWith("ActivityGoto::", StringComparison.Ordinal)
-            || (PathStepSoftStop.IsPathStepChain(name)
-                && !name.StartsWith($"{PathStepSoftStop.Prefix}Teleport", StringComparison.Ordinal)));
+            || PathStepSoftStop.IsPathStepChain(name));
 
         memory.Forget<GoalPathStepMemory>();
         memory.Forget<BaseTeleportDelayMemory>();

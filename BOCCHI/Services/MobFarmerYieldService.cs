@@ -1,8 +1,8 @@
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Automator.Services;
 using BOCCHI.Buff.Services;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Aethernet;
-using BOCCHI.Common.Data.Fates;
 using BOCCHI.Common.Data.SupportJobs;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
@@ -14,11 +14,8 @@ using BOCCHI.Treasure.Services;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using Ocelot.Chain;
-using Ocelot.Ipc.VNavmesh;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Logger;
-using Ocelot.Services.Pathfinding;
-using Ocelot.Services.PlayerState;
 
 namespace BOCCHI.Services;
 
@@ -38,10 +35,7 @@ public sealed class MobFarmerYieldService
     ISupportJobFactory supportJobs,
     ISupportJobChanger supportJobChanger,
     ICondition conditions,
-    IGameGui gui,
-    IPathfinder pathfinder,
-    IVNavmeshIpc vnav,
-    IPlayer player,
+    MappingTheRealmTrips trips,
     ILogger<MobFarmerYieldService> logger,
     MobFarmerConfig farmerConfig,
     PotsConfig potsConfig,
@@ -67,12 +61,12 @@ public sealed class MobFarmerYieldService
 
     private DateTimeOffset nextBuffAt = DateTimeOffset.MinValue;
 
-    // The farm is suspended for the whole trip, so a Return or buff run that never ends must give up.
+    // Give up after a while, or a Return or buff run that never ends suspends the farm forever.
     private static readonly TimeSpan BuffYieldLimit = TimeSpan.FromMinutes(5);
 
     private DateTimeOffset buffYieldStartedAt;
 
-    private readonly CampReturnSession campReturn = new("MobFarmer::BuffReturn");
+    private readonly CampReturnSession campReturn = trips.CreateCampReturn("MobFarmer::BuffReturn");
 
     private bool sawRunning;
 
@@ -108,8 +102,7 @@ public sealed class MobFarmerYieldService
             return;
         }
 
-        // Finish an in-flight Sight chain even if packs are nearby again (otherwise Sight
-        // completion never clears and the farmer stays suspended / looks like Sight "never casts").
+        // Let Treasure Sight finish even with enemies near, or the farm stays suspended.
         if (startedSight && sightChain is { IsCompleted: true })
         {
             FinishSightChain();
@@ -214,7 +207,6 @@ public sealed class MobFarmerYieldService
                     break;
                 }
 
-                // Plain hunt: ManagedByMobFarmer on hunter. P&T path: ManagedByMobFarmer on pots.
                 if (pots.ManagedByMobFarmer
                     || (hunter.ManagedByMobFarmer && hunter.Running))
                 {
@@ -238,7 +230,7 @@ public sealed class MobFarmerYieldService
                 {
                     startedBuffs = false;
                     buffRunBegun = false;
-                    campReturn.Cancel(chainManager, pathfinder, vnav);
+                    campReturn.Cancel();
                     if (buffRunner.IsRunning)
                     {
                         buffRunner.Stop();
@@ -259,7 +251,7 @@ public sealed class MobFarmerYieldService
         if (DateTimeOffset.UtcNow - buffYieldStartedAt >= BuffYieldLimit)
         {
             logger.Warning("Mob Farmer: crystal buffs took over {Minutes} minutes — resuming farm", (int)BuffYieldLimit.TotalMinutes);
-            campReturn.Cancel(chainManager, pathfinder, vnav);
+            campReturn.Cancel();
             if (buffRunner.IsRunning)
             {
                 buffRunner.Stop();
@@ -282,7 +274,7 @@ public sealed class MobFarmerYieldService
         IZone zone = zones.GetZone();
         if (zone.HasNearbyKnowledgeCrystals())
         {
-            campReturn.Cancel(chainManager, pathfinder, vnav);
+            campReturn.Cancel();
             buffRunner.StartWalkIn();
             buffRunBegun = buffRunner.IsRunning;
             if (!buffRunBegun)
@@ -294,17 +286,7 @@ public sealed class MobFarmerYieldService
             return;
         }
 
-        CampReturnSession.TickResult result = campReturn.Tick(
-            zone,
-            player.Position,
-            blockedFromReturn: conditions[ConditionFlag.InCombat] || conditions[ConditionFlag.Unconscious],
-            zones,
-            conditions,
-            gui,
-            pathfinder,
-            vnav,
-            chainManager,
-            chains);
+        CampReturnSession.TickResult result = campReturn.Tick(blockedFromReturn: conditions[ConditionFlag.InCombat] || conditions[ConditionFlag.Unconscious]);
 
         if (result == CampReturnSession.TickResult.Failed)
         {
@@ -362,7 +344,7 @@ public sealed class MobFarmerYieldService
         {
             startedBuffs = false;
             buffRunBegun = false;
-            campReturn.Cancel(chainManager, pathfinder, vnav);
+            campReturn.Cancel();
             if (buffRunner.IsRunning)
             {
                 buffRunner.Stop();
@@ -387,14 +369,13 @@ public sealed class MobFarmerYieldService
             return false;
         }
 
-        // Walking back to the spot mounts; dismounting for Sight here made them fight every tick.
+        // Don't dismount here: walking back to the spot mounts again, and the two fought every tick.
         if (farmer.NeedsApproachSpot)
         {
             return false;
         }
 
-        // Do not start the chain until dismount + job-swap gates pass — otherwise a step
-        // spins for 15s (Dismount / ToFreelancer / RestoreJob) and the farm sits idle.
+        // Wait for these first, or the step hangs for 15 s.
         if (DismountAssist.TryDismount(conditions)
             || PhantomJobChangeGate.IsBlocked(conditions))
         {
@@ -445,28 +426,12 @@ public sealed class MobFarmerYieldService
 
     private bool NeedsPotWork()
     {
-        IZone zone = zones.GetZone();
-        if (fates.Snapshot().Any(f => zone.IsPotFate(f.Id.Value)))
-        {
-            return true;
-        }
-
-        PotCycleSnapshot cycle = potCycle.Snapshot;
-        if (cycle.CurrentActivePotFateId != 0)
-        {
-            return true;
-        }
-
-        if (!cycle.HasPredictedNextPot)
-        {
-            return false;
-        }
-
-        return PotFallbackWindow.ShouldPreposition(
-            cycle,
+        return PotFallbackWindow.PotWorkDue(
+            zones.GetZone(),
+            fates.Snapshot(),
+            potCycle.Snapshot,
             DateTimeOffset.UtcNow,
-            potsConfig.PotSpawnLeadMinutes,
-            potFarmingEnabled: true);
+            potsConfig.PotSpawnLeadMinutes);
     }
 
     private bool HuntIsDue()

@@ -4,7 +4,6 @@ using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.SupportJobs;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using Ocelot.Actions;
 using Ocelot.States.Flow;
@@ -45,7 +44,7 @@ public class CastingInquiringMindHandler
             return BuffState.ChoosingBuffToApply;
         }
 
-        // Casts that never landed must not burn the 3-try budget (that fell through to ~40s).
+        // Only casts that went off may count, or failed ones use up the three tries.
         if (castAttempts >= 3)
         {
             memory.TryAdd<InquiringMindAttemptedMemory>();

@@ -1,11 +1,10 @@
-﻿using BOCCHI.Common;
+﻿using BOCCHI.Common.Services.Paths;
+using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data;
 using BOCCHI.Common.Data.Aethernet;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
-using BOCCHI.Treasure.ChainRecipes;
 using BOCCHI.Treasure.Data;
 using BOCCHI.Treasure.Hunt;
 using Dalamud.Game.ClientState.Conditions;
@@ -15,9 +14,8 @@ using ECommons.Throttlers;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using Ocelot.Chain;
-using Ocelot.Chain.Extensions;
 using Ocelot.Extensions;
-using Ocelot.Ipc.Lifestream;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Pathfinding;
@@ -35,7 +33,6 @@ public sealed class CarrotHunterService
     ICarrotTracker carrots,
     TreasureConfig treasureConfig,
     UIConfig uiConfig,
-    MovementConfig movementConfig,
     IPlayer player,
     ICondition conditions,
     IObjectTable objects,
@@ -43,16 +40,16 @@ public sealed class CarrotHunterService
     IPathfinder pathfinder,
     IZoneProvider zones,
     IAutomationModeGuard modeGuard,
-    IChainFactory chains,
     IChainManager chainManager,
-    ILifestreamIpc lifestream,
-    IGameGui gui,
+    IMappingTheRealmIpc mtr,
     IChatGui chat,
     IPluginLog log,
     ITranslator<MainWindow> translator,
     PandoraAutoOpenHold pandoraAutoOpen,
     NinjaHideAssist ninjaHide,
-    CarrotLocationSyncService carrotLocations
+    NinjaHideTravelGate hide,
+    CarrotLocationSyncService carrotLocations,
+    MappingTheRealmTrips trips
 ) : ICarrotHunter, IOnUpdate, IOnStop
 {
     private const uint FortuneCarrotItemId = 48096;
@@ -61,41 +58,33 @@ public sealed class CarrotHunterService
 
     private static readonly TimeSpan BunnySpawnTimeout = TimeSpan.FromSeconds(20);
 
+    // A second carrot can appear on the same spot a moment after the chest is opened.
+    private static readonly TimeSpan SecondCarrotWait = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan FortuneCarrotUseConfirmTimeout = TimeSpan.FromSeconds(2.5);
 
     private const int FortuneCarrotUseMaxAttempts = 3;
 
-    // A carrot or bunny chest that can never be reached or used would otherwise hold the hunt on one spot forever.
+    // Without a limit, a carrot or chest that can't be reached holds the hunt forever.
     private static readonly TimeSpan PadWorkLimit = TimeSpan.FromSeconds(90);
-
-    private static readonly TimeSpan AetheryteApproachLimit = TimeSpan.FromMinutes(2);
 
     private TimeSpan? padWorkSince;
 
-    private TimeSpan? aetheryteApproachSince;
-
     private bool wasDown;
-
-    private readonly WalkStuckWatch farStuckWatch = new(new WalkStuckWatch.Options(
-        NudgeAfter: TimeSpan.FromSeconds(10),
-        EscalateAfter: TimeSpan.FromSeconds(18),
-        MaxEscalations: 2));
 
     private readonly EmptyPadConfirm emptyPadConfirm = new();
 
-    private readonly CampReturnSession campReturn = new("CarrotHunt::Return");
-
-    private const string FinishedRouteMessage = "Carrot Hunt finished.";
-
-    private const string OutOfCarrotsMessage = "Out of Fortune Carrots — stopping Carrot Hunt.";
+    private readonly CampReturnSession campReturn = trips.CreateCampReturn("CarrotHunt::Return");
 
     private readonly Stopwatch stopwatch = new();
 
     private readonly HashSet<int> finishedAuthoredIds = [];
 
+    private readonly Dictionary<int, DateTime> padEmptySince = [];
+
     private readonly HashSet<ulong> usedLiveCarrotIdsAtPad = [];
 
-    // Without this a carrot the hunt gave up on is picked again through every neighbouring spot.
+    // Without this, a carrot the hunt gave up on is picked again from every nearby spot.
     private readonly HashSet<ulong> gaveUpLiveCarrotIds = [];
 
     private readonly List<CarrotData> tour = [];
@@ -108,15 +97,9 @@ public sealed class CarrotHunterService
 
     private Vector3 currentTargetPosition;
 
-    private readonly List<Vector3> walkVias = [];
-
-    private int walkViaIndex;
-
-    private bool ninjaHideRequired;
-
-    private readonly NinjaHideRouteGate ninjaHideRouteGate = new();
-
     private DateTime waitingForBunnySince = DateTime.MinValue;
+
+    private DateTime secondCarrotWaitUntil = DateTime.MinValue;
 
     private bool itemUseIssued;
 
@@ -126,19 +109,9 @@ public sealed class CarrotHunterService
 
     private int fortuneCarrotUseAttempts;
 
-    private AethernetData? hopDeparture;
-
-    private AethernetData? hopArrival;
-
-    private Task<ChainResult>? activeTeleportChain;
+    private readonly MappingTheRealmTrip travelLeg = trips.Create("CarrotHunt::Travel");
 
     private bool returnThenStop;
-
-    private bool returnThenAethernet;
-
-    private float approachBestDistance = float.MaxValue;
-
-    private DateTime approachLastProgressUtc = DateTime.MinValue;
 
     public bool Running { get; private set; }
 
@@ -152,7 +125,7 @@ public sealed class CarrotHunterService
 
     public bool IsVnavAvailable => vnav.IsAvailable();
 
-    public bool IsVnavReady => vnav.IsNavmeshReady();
+    public bool IsVnavReady => vnav.IsNavmeshReady() && mtr.IsAvailable;
 
     public void OnStop()
     {
@@ -167,27 +140,55 @@ public sealed class CarrotHunterService
             return;
         }
 
+        Start(managed: false);
+    }
+
+    public bool StartManaged()
+    {
+        if (FortuneCarrotsRemaining <= 0)
+        {
+            Teardown();
+        }
+        else if (Running)
+        {
+            Resume();
+            RecalculateAndAdvance();
+        }
+        else
+        {
+            Start(managed: true);
+        }
+
+        return Running;
+    }
+
+    private void Start(bool managed)
+    {
         if (!IsVnavAvailable || !IsVnavReady)
         {
-            BocchiChat.PrintError(chat, uiConfig, "Carrot Hunt needs the travel plugin ready for this zone.");
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_needs_travel"));
             return;
         }
 
         bool scout = treasureConfig.CarrotHuntScoutWithoutItem;
         if (!scout && !InventoryItemAssist.Has(FortuneCarrotItemId))
         {
-            BocchiChat.PrintError(chat, uiConfig, "No Fortune Carrots in inventory.");
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_no_carrots"));
             return;
         }
 
         IZone zone = zones.GetZone();
         if (!zone.IsOccultCrescentZone() || carrotLocations.GetHuntPads(zone).Count == 0)
         {
-            BocchiChat.PrintError(chat, uiConfig, "No carrot locations for this zone.");
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_no_locations"));
             return;
         }
 
-        modeGuard.EnsureExclusive(AutomationMode.CarrotHunt);
+        if (!managed)
+        {
+            modeGuard.EnsureExclusive(AutomationMode.CarrotHunt);
+        }
+
         Running = true;
         Phase = CarrotHuntPhase.Idle;
         finishedAuthoredIds.Clear();
@@ -206,7 +207,7 @@ public sealed class CarrotHunterService
     {
         if (!InventoryItemAssist.Has(FortuneCarrotItemId))
         {
-            BocchiChat.PrintError(chat, uiConfig, "No Fortune Carrots in inventory.");
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_no_carrots"));
             return false;
         }
 
@@ -239,8 +240,6 @@ public sealed class CarrotHunterService
         }
 
         Paused = false;
-        ResetFarStuckWatch();
-        ResetApproachProgress();
         if (!stopwatch.IsRunning)
         {
             stopwatch.Start();
@@ -253,6 +252,8 @@ public sealed class CarrotHunterService
         {
             return;
         }
+
+        travelLeg.CancelIfUnused();
 
         if (!zones.GetZone().IsOccultCrescentZone())
         {
@@ -279,7 +280,7 @@ public sealed class CarrotHunterService
             return;
         }
 
-        // You may be back at base camp now; the old walk and the half-done spot no longer apply.
+        // You may be at base camp now, so the old route no longer fits.
         if (wasDown)
         {
             wasDown = false;
@@ -308,12 +309,6 @@ public sealed class CarrotHunterService
         {
             case CarrotHuntPhase.Idle:
                 TickIdle();
-                break;
-            case CarrotHuntPhase.ApproachingAetheryte:
-                TickApproachingAetheryte();
-                break;
-            case CarrotHuntPhase.Teleporting:
-                TickTeleporting();
                 break;
             case CarrotHuntPhase.Returning:
                 TickReturning();
@@ -345,17 +340,26 @@ public sealed class CarrotHunterService
             return;
         }
 
-        if (treasureConfig.ReturnToBaseCampAfterHunt && !zones.GetZone().IsInBasecamp())
+        if (TryReturnBeforeStop("route finished"))
         {
-            log.Information("Carrot hunt: route finished — returning to base camp");
-            returnThenStop = true;
-            returnThenAethernet = false;
-            ClearHop();
-            Phase = CarrotHuntPhase.Returning;
             return;
         }
 
         FinishRoute();
+    }
+
+    private bool TryReturnBeforeStop(string reason)
+    {
+        if (!treasureConfig.ReturnToBaseCampAfterHunt || zones.GetZone().IsInBasecamp())
+        {
+            return false;
+        }
+
+        log.Information("Carrot hunt: {Reason} — returning to base camp", reason);
+        returnThenStop = true;
+        ClearHop();
+        Phase = CarrotHuntPhase.Returning;
+        return true;
     }
 
     private bool TryRestartLoop()
@@ -367,7 +371,7 @@ public sealed class CarrotHunterService
 
         if (!treasureConfig.CarrotHuntScoutWithoutItem && !InventoryItemAssist.Has(FortuneCarrotItemId))
         {
-            BocchiChat.PrintError(chat, uiConfig, OutOfCarrotsMessage);
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_out_of_carrots"));
             return false;
         }
 
@@ -381,72 +385,8 @@ public sealed class CarrotHunterService
     {
         ClearHop();
         returnThenStop = false;
-        returnThenAethernet = false;
         campReturn.Detach();
-
-        if (currentAuthored is not { } authored)
-        {
-            Phase = CarrotHuntPhase.Pathing;
-            return;
-        }
-
-        IZone zone = zones.GetZone();
-        List<AethernetData> aetherytes = zone.GetAetherytes();
-        AethernetData main = zone.GetMainAetheryte();
-
-        Vector3 destination = currentTargetPosition;
-        float localDist = player.Position.Distance2D(destination);
-        bool wrongFloor = !HuntDistances.IsSameFloor(player.Position, destination);
-        bool allowReturn = currentLiveCarrotId == null
-            && (localDist > HuntDistances.NearbyLiveDivertRange || wrongFloor);
-
-        HopMode mode = ChooseHopMode(
-            player.Position,
-            destination,
-            aetherytes,
-            main,
-            out AethernetData? departure,
-            out AethernetData? arrival,
-            out _,
-            allowReturn);
-
-        switch (mode)
-        {
-            case HopMode.Return:
-                Phase = CarrotHuntPhase.Returning;
-                return;
-
-            case HopMode.ReturnThenAethernet when arrival != null:
-                hopDeparture = main;
-                hopArrival = arrival;
-                returnThenAethernet = true;
-                Phase = CarrotHuntPhase.Returning;
-                return;
-
-            case HopMode.Aethernet when departure != null && arrival != null:
-                if (AetheryteApproach.IsAlreadyAtAetheryte(arrival, player.Position))
-                {
-                    Phase = CarrotHuntPhase.Pathing;
-                    return;
-                }
-
-                hopDeparture = departure;
-                hopArrival = arrival;
-
-                if (AetheryteApproach.IsReadyForLifestream(zone, lifestream, player.Position)
-                    && AetheryteApproach.IsAlreadyAtAetheryte(departure, player.Position))
-                {
-                    Phase = CarrotHuntPhase.Teleporting;
-                    return;
-                }
-
-                Phase = CarrotHuntPhase.ApproachingAetheryte;
-                return;
-
-            default:
-                Phase = CarrotHuntPhase.Pathing;
-                return;
-        }
+        Phase = CarrotHuntPhase.Pathing;
     }
 
     private void TickReturning()
@@ -462,18 +402,7 @@ public sealed class CarrotHunterService
             return;
         }
 
-        IZone zone = zones.GetZone();
-        CampReturnSession.TickResult result = campReturn.Tick(
-            zone,
-            player.Position,
-            blockedFromReturn: conditions[ConditionFlag.InCombat],
-            zones,
-            conditions,
-            gui,
-            pathfinder,
-            vnav,
-            chainManager,
-            chains);
+        CampReturnSession.TickResult result = campReturn.Tick(blockedFromReturn: conditions[ConditionFlag.InCombat]);
 
         switch (result)
         {
@@ -482,7 +411,6 @@ public sealed class CarrotHunterService
                 return;
             case CampReturnSession.TickResult.Failed:
                 log.Warning("Carrot hunt: Return failed — walking instead");
-                returnThenAethernet = false;
                 ClearHop();
                 if (returnThenStop)
                 {
@@ -506,113 +434,7 @@ public sealed class CarrotHunterService
             return;
         }
 
-        if (returnThenAethernet && hopArrival != null)
-        {
-            returnThenAethernet = false;
-            hopDeparture = zones.GetZone().GetMainAetheryte();
-            if (AetheryteApproach.IsAlreadyAtAetheryte(hopDeparture, player.Position))
-            {
-                Phase = CarrotHuntPhase.Teleporting;
-                return;
-            }
-
-            Phase = CarrotHuntPhase.ApproachingAetheryte;
-            return;
-        }
-
         Phase = CarrotHuntPhase.Pathing;
-    }
-
-    private void TickApproachingAetheryte()
-    {
-        if (TryDivertToNearbyLiveCarrot())
-        {
-            return;
-        }
-
-        if (hopDeparture is not { } departure)
-        {
-            Phase = CarrotHuntPhase.Pathing;
-            return;
-        }
-
-        if (stopwatch.Elapsed - (aetheryteApproachSince ??= stopwatch.Elapsed) >= AetheryteApproachLimit)
-        {
-            log.Warning("Carrot hunt: could not reach the aetheryte — walking instead");
-            vnav.Stop();
-            ClearHop();
-            Phase = CarrotHuntPhase.Pathing;
-            return;
-        }
-
-        IZone zone = zones.GetZone();
-        Vector3 standOff = departure.GetCampStandOffPosition(player.Position);
-
-        if (zone.IsWithinLifestreamRange(player.Position)
-            || player.Position.Distance2D(standOff) <= AethernetNavigation.PathfindArrivalRadius + AethernetNavigation.PathfindArrivalSlack)
-        {
-            vnav.Stop();
-            Phase = CarrotHuntPhase.Teleporting;
-            return;
-        }
-
-        if (!vnav.IsRunning() && !vnav.IsPathfinding())
-        {
-            vnav.PathfindAndMoveCloseTo(standOff, false, AethernetNavigation.PathfindArrivalRadius);
-        }
-
-        MaybeMount(standOff);
-    }
-
-    private void TickTeleporting()
-    {
-        if (hopArrival is { } arrival
-            && AetheryteApproach.IsAlreadyAtAetheryte(arrival, player.Position))
-        {
-            activeTeleportChain = null;
-            ClearHop();
-            Phase = CarrotHuntPhase.Pathing;
-            return;
-        }
-
-        if (hopDeparture is not { } departure)
-        {
-            ClearHop();
-            Phase = CarrotHuntPhase.Pathing;
-            return;
-        }
-
-        if (activeTeleportChain != null)
-        {
-            if (!activeTeleportChain.IsCompleted)
-            {
-                return;
-            }
-
-            bool teleported = activeTeleportChain.IsCompletedSuccessfully
-                              && (activeTeleportChain.Result?.IsSuccess ?? false);
-            activeTeleportChain = null;
-
-            if (!teleported)
-            {
-                log.Warning(
-                    "Carrot hunt: aethernet teleport to {Id} failed — walking instead",
-                    hopArrival?.Id ?? 0);
-                ClearHop();
-                Phase = CarrotHuntPhase.Pathing;
-                return;
-            }
-
-            ClearHop();
-            Phase = CarrotHuntPhase.Pathing;
-            return;
-        }
-
-        vnav.Stop();
-        uint placeNameId = hopArrival?.Id ?? departure.Id;
-        activeTeleportChain = chainManager.Manage(
-            chains.Create($"CarrotHunt::Teleport({placeNameId})")
-                .Then<AethernetTeleportChain, uint>(placeNameId));
     }
 
     private void TickPathing()
@@ -628,15 +450,10 @@ public sealed class CarrotHunterService
             return;
         }
 
+        DropEmptyPadsOnTheWay(authored.Id);
         MaybeBindLiveCarrot(authored);
 
-        if (currentLiveCarrotId == null)
-        {
-            SkipPassedWalkVias(authored.Position);
-        }
-
         if (currentLiveCarrotId == null
-            && walkViaIndex >= walkVias.Count
             && CanTrustEmptyCarrotPad(authored.Position)
             && ConfirmEmptyCarrotPad(authored.Id))
         {
@@ -648,55 +465,67 @@ public sealed class CarrotHunterService
             return;
         }
 
-        if (TryGetCurrentLiveCarrot(out Carrot live))
+        bool live = TryGetCurrentLiveCarrot(out Carrot carrot);
+        if (live)
         {
             ClearEmptyPadCandidate();
-            currentTargetPosition = live.GetPosition();
+            currentTargetPosition = carrot.GetPosition();
         }
-        else
+        else if (!travelLeg.HeadsForObject)
         {
             currentTargetPosition = authored.Position;
-            ResetApproachProgress();
         }
 
-        float distTarget = player.Position.Distance2D(currentTargetPosition);
-        if (MaybeDismountNear(distTarget))
+        if (!TryNavigateToward(currentTargetPosition, live ? OccultObjectType.Carrot : null))
         {
             return;
         }
 
-        if (currentLiveCarrotId != null
-            && (distTarget <= HuntDistances.UseRadius || IsStuckNearTarget(distTarget)))
+        bool reached = live
+            ? travelLeg.Reached(player.Position, currentTargetPosition, HuntDistances.UseRadius)
+            : travelLeg.Arrived;
+        if (travelLeg.Failed && !reached)
         {
-            ResetFarStuckWatch();
-            vnav.Stop();
-            bool keepNinja = StillThreatenedForRemount();
-            if (!keepNinja)
+            log.Information("Carrot hunt: MappingTheRealm could not reach {Pos:F0} — skipping", currentTargetPosition);
+            if (currentLiveCarrotId is { } unreachable)
             {
-                ClearNinjaHideRequirement();
+                gaveUpLiveCarrotIds.Add(unreachable);
             }
 
-            ninjaHide.EndStealthForInteract(keepNinja);
-            Phase = CarrotHuntPhase.UsingItem;
+            SkipCurrentAuthored();
             return;
         }
 
-        if (currentLiveCarrotId == null && TryWalkVia(authored))
+        if (!reached)
         {
             return;
         }
 
-        if (TryRecoverFromStuckWalk(authored.Id, distTarget))
+        if (!live)
+        {
+            log.Debug("Carrot hunt: reached authored {Id} and no carrot loaded — skipping", authored.Id);
+            SkipCurrentAuthored();
+            return;
+        }
+
+        if (MaybeDismountNear(player.Position.Distance2D(currentTargetPosition)))
         {
             return;
         }
 
-        TryNavigateToward(currentTargetPosition, OpenTreasureCofferChain.PathArrivalRange);
+        bool keepNinja = hide.StillThreatened();
+        if (!keepNinja)
+        {
+            hide.Clear();
+        }
+
+        ninjaHide.EndStealthForInteract(keepNinja);
+        Phase = CarrotHuntPhase.UsingItem;
     }
 
     private void TickUsingItem()
     {
-        MaintainNinjaHideDuringInteract();
+        hide.MaintainDuringInteract();
 
         if (!TryGetCurrentLiveCarrot(out Carrot carrot))
         {
@@ -722,19 +551,11 @@ public sealed class CarrotHunterService
             return;
         }
 
-        // Do not UseItem from stuck-outside-range — the agent can accept the call while the
-        // game rejects the use (Ellie: "used" in log, no bunny, same pad later succeeds).
+        // Only use it in range: the call can succeed while the game refuses it.
         if (dist > HuntDistances.UseRadius)
         {
-            if (IsStuckNearTarget(dist))
-            {
-                TryNavigateToward(currentTargetPosition, HuntDistances.UseRadius);
-            }
-            else
-            {
-                Phase = CarrotHuntPhase.Pathing;
-            }
-
+            ClearHop();
+            Phase = CarrotHuntPhase.Pathing;
             return;
         }
 
@@ -771,7 +592,7 @@ public sealed class CarrotHunterService
                 return;
             }
 
-            BocchiChat.PrintError(chat, uiConfig, OutOfCarrotsMessage);
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_out_of_carrots"));
             Teardown();
             return;
         }
@@ -853,7 +674,7 @@ public sealed class CarrotHunterService
 
     private void TickOpeningBunny()
     {
-        MaintainNinjaHideDuringInteract();
+        hide.MaintainDuringInteract();
 
         IGameObject? bunny = FindBunnyNear(currentTargetPosition);
         if (bunny == null)
@@ -862,20 +683,25 @@ public sealed class CarrotHunterService
             return;
         }
 
-        float dist2d = player.Position.Distance2D(bunny.Position);
-        float dist3d = player.Position.Distance(bunny.Position);
-
-        if (dist3d > HuntDistances.BunnyInteractRadius
-            && !(dist2d <= HuntDistances.StuckNearRadius && IsStuckNearTarget(dist2d)))
+        if (player.Position.Distance(bunny.Position) > HuntDistances.BunnyInteractRadius)
         {
-            TryNavigateToward(bunny.Position, OpenTreasureCofferChain.PathArrivalRange);
-            return;
-        }
+            if (!TryNavigateToward(bunny.Position, OccultObjectType.BunnyChest))
+            {
+                return;
+            }
 
-        if (vnav.IsRunning())
-        {
-            vnav.Stop();
-            return;
+            bool reachedBunny = travelLeg.Reached(player.Position, bunny.Position, HuntDistances.BunnyInteractRadius);
+            if (travelLeg.Failed && !reachedBunny)
+            {
+                log.Information("Carrot hunt: MappingTheRealm could not reach the bunny chest at {Pos:F0} — skipping", bunny.Position);
+                SkipCurrentAuthored();
+                return;
+            }
+
+            if (!reachedBunny)
+            {
+                return;
+            }
         }
 
         if (DismountAssist.TryDismount(conditions))
@@ -883,10 +709,10 @@ public sealed class CarrotHunterService
             return;
         }
 
-        bool keepNinja = StillThreatenedForRemount();
+        bool keepNinja = hide.StillThreatened();
         if (!keepNinja)
         {
-            ClearNinjaHideRequirement();
+            hide.Clear();
         }
 
         ninjaHide.EndStealthForInteract(keepNinja);
@@ -921,8 +747,6 @@ public sealed class CarrotHunterService
             currentAuthored = next;
             currentLiveCarrotId = null;
             currentTargetPosition = next.Position;
-            LoadWalkVias(next);
-            ResetApproachProgress();
             MaybeBindLiveCarrot(next);
             return true;
         }
@@ -930,95 +754,22 @@ public sealed class CarrotHunterService
         return false;
     }
 
-    private void LoadWalkVias(CarrotData authored)
-    {
-        walkVias.Clear();
-        walkViaIndex = 0;
-
-        if (zones.GetZone().ZoneId == ZoneId.NorthHorn && authored.Id == 25)
-        {
-            walkVias.Add(new(-904f, 157.8f, 636f));
-        }
-
-        if (walkVias.Count == 0)
-        {
-            return;
-        }
-
-        SkipPassedWalkVias(authored.Position);
-        if (walkViaIndex < walkVias.Count)
-        {
-            log.Debug(
-                "Carrot hunt: {Count} approach via(s) for authored {Id}",
-                walkVias.Count,
-                authored.Id);
-        }
-    }
-
-    private void ClearWalkVias()
-    {
-        walkVias.Clear();
-        walkViaIndex = 0;
-    }
-
-    private bool TryWalkVia(CarrotData authored)
-    {
-        SkipPassedWalkVias(authored.Position);
-        if (walkViaIndex >= walkVias.Count)
-        {
-            return false;
-        }
-
-        Vector3 via = walkVias[walkViaIndex];
-        const float viaArrival = 2.5f;
-        float viaDist = player.Position.Distance2D(via);
-        if (viaDist <= viaArrival)
-        {
-            walkViaIndex++;
-            vnav.Stop();
-            return walkViaIndex < walkVias.Count;
-        }
-
-        TryNavigateToward(via, viaArrival);
-        return true;
-    }
-
-    private void SkipPassedWalkVias(Vector3 destination)
-    {
-        while (walkViaIndex < walkVias.Count)
-        {
-            Vector3 via = walkVias[walkViaIndex];
-            if (player.Position.Distance2D(via) <= 3f)
-            {
-                walkViaIndex++;
-                continue;
-            }
-
-            // Carrot walk vias are hazard overrides (e.g. Suspended Masonry wind) — never distance-skip.
-            _ = destination;
-            return;
-        }
-    }
-
     private void RecalculateAndAdvance(int? preferStartId = null)
     {
         ClearHop();
         campReturn.Detach();
-        returnThenAethernet = false;
         returnThenStop = false;
         currentAuthored = null;
         currentLiveCarrotId = null;
         currentTargetPosition = Vector3.Zero;
-        ClearWalkVias();
         itemUseIssued = false;
         itemUseIssuedAt = DateTime.MinValue;
         fortuneCarrotCountAtIssue = -1;
         fortuneCarrotUseAttempts = 0;
         waitingForBunnySince = DateTime.MinValue;
+        secondCarrotWaitUntil = DateTime.MinValue;
         padWorkSince = null;
         ClearEmptyPadCandidate();
-        ResetApproachProgress();
-        ResetFarStuckWatch();
         usedLiveCarrotIdsAtPad.Clear();
 
         int? prefer = preferStartId ?? FindPreferredNextPadId();
@@ -1031,7 +782,7 @@ public sealed class CarrotHunterService
 
         if (!treasureConfig.CarrotHuntScoutWithoutItem && !InventoryItemAssist.Has(FortuneCarrotItemId))
         {
-            BocchiChat.PrintError(chat, uiConfig, OutOfCarrotsMessage);
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_out_of_carrots"));
             Teardown();
             return;
         }
@@ -1043,10 +794,6 @@ public sealed class CarrotHunterService
         }
 
         BeginRouteToCurrentAuthored();
-        log.Debug(
-            "Carrot hunt: nearest-neighbor replan ({Count} remaining, start {StartId})",
-            tour.Count,
-            currentAuthored?.Id ?? 0);
     }
 
     private int? FindPreferredNextPadId()
@@ -1123,13 +870,8 @@ public sealed class CarrotHunterService
             }
 
             float dist = player.Position.Distance2D(live.GetPosition());
-            if (dist > HuntDistances.NearbyLiveDivertRange)
-            {
-                continue;
-            }
-
             CarrotData? pad = FindUnfinishedAuthoredPadForLive(live);
-            if (pad == null || !IsAllowedOnNorthHornTour(pad))
+            if (pad == null)
             {
                 continue;
             }
@@ -1190,7 +932,11 @@ public sealed class CarrotHunterService
         List<AethernetData> aetherytes,
         AethernetData main)
     {
-        foreach (NorthHornCarrotRegion region in NorthHornCarrotRegions.TourOrder)
+        // A fixed region order made the hunt switch back to the same carrot every 8 s.
+        IEnumerable<NorthHornCarrotRegion> order = remaining.FirstOrDefault(c => c.Id == preferStartId) is { } preferred
+            ? LiveDivert.StartingAt(NorthHornCarrotRegions.TourOrder, NorthHornCarrotRegions.Classify(preferred.Position))
+            : NorthHornCarrotRegions.TourOrder;
+        foreach (NorthHornCarrotRegion region in order)
         {
             List<CarrotData> inRegion = remaining
                 .Where(c => NorthHornCarrotRegions.Classify(c.Position) == region)
@@ -1465,13 +1211,8 @@ public sealed class CarrotHunterService
             }
 
             float distPlayer = player.Position.Distance2D(live.GetPosition());
-            if (distPlayer > HuntDistances.NearbyLiveDivertRange)
-            {
-                continue;
-            }
-
             CarrotData? pad = FindUnfinishedAuthoredPadForLive(live);
-            if (pad == null || !IsAllowedOnNorthHornTour(pad, current))
+            if (pad == null)
             {
                 continue;
             }
@@ -1506,7 +1247,7 @@ public sealed class CarrotHunterService
             return true;
         }
 
-        if (bestDist + HuntDistances.NearbyLiveDivertClearAdvantage >= currentDist)
+        if (!LiveDivert.IsWorthIt(currentLiveCarrotId != null, bestDist, currentDist))
         {
             return false;
         }
@@ -1581,11 +1322,8 @@ public sealed class CarrotHunterService
     {
         ClearHop();
         campReturn.Detach();
-        returnThenAethernet = false;
         returnThenStop = false;
-        if (Phase is CarrotHuntPhase.ApproachingAetheryte
-            or CarrotHuntPhase.Teleporting
-            or CarrotHuntPhase.Returning)
+        if (Phase is CarrotHuntPhase.Returning)
         {
             Phase = CarrotHuntPhase.Pathing;
         }
@@ -1604,6 +1342,47 @@ public sealed class CarrotHunterService
         return carrots.Carrots.Any(c =>
             c.IsValid()
             && Vector3.DistanceSquared(authoredPosition, c.GetPosition()) <= trustSq);
+    }
+
+    private void DropEmptyPadsOnTheWay(int currentId)
+    {
+        if (!EzThrottler.Throttle("CarrotHunt::TrimEmpty", 500))
+        {
+            return;
+        }
+
+        DateTime now = DateTime.UtcNow;
+        foreach (CarrotData pad in carrotLocations.GetHuntPads(zones.GetZone()))
+        {
+            if (pad.Id == currentId || finishedAuthoredIds.Contains(pad.Id))
+            {
+                continue;
+            }
+
+            if (FindUnusedLiveCarrotNear(pad, HuntDistances.LayoutProximityRadiusSq) != null
+                || !HuntDistances.IsSameFloor(player.Position, pad.Position)
+                || !CanTrustEmptyCarrotPad(pad.Position))
+            {
+                padEmptySince.Remove(pad.Id);
+                continue;
+            }
+
+            // A carrot that has not streamed in yet looks empty for a moment.
+            if (!padEmptySince.TryGetValue(pad.Id, out DateTime since))
+            {
+                padEmptySince[pad.Id] = now;
+                continue;
+            }
+
+            if (now - since < HuntDistances.EmptyPadConfirmDelay)
+            {
+                continue;
+            }
+
+            padEmptySince.Remove(pad.Id);
+            finishedAuthoredIds.Add(pad.Id);
+            log.Debug("Carrot hunt: dropped empty spot {Id} on the way", pad.Id);
+        }
     }
 
     private bool ConfirmEmptyCarrotPad(int authoredId) =>
@@ -1635,13 +1414,13 @@ public sealed class CarrotHunterService
         currentLiveCarrotId = null;
         waitingForBunnySince = DateTime.MinValue;
         padWorkSince = null;
-        ResetApproachProgress();
 
         if (currentAuthored is { } authored)
         {
             Carrot? next = FindUnusedLiveCarrotNear(authored, HuntDistances.SamePadRecheckRadiusSq);
             if (next != null)
             {
+                secondCarrotWaitUntil = DateTime.MinValue;
                 currentLiveCarrotId = next.GameObjectId;
                 currentTargetPosition = next.GetPosition();
                 log.Debug(
@@ -1650,8 +1429,20 @@ public sealed class CarrotHunterService
                 Phase = CarrotHuntPhase.Pathing;
                 return;
             }
+
+            if (secondCarrotWaitUntil == DateTime.MinValue)
+            {
+                secondCarrotWaitUntil = DateTime.UtcNow + SecondCarrotWait;
+                log.Debug("Carrot hunt: waiting at authored {Id} in case a second carrot appears", authored.Id);
+            }
+
+            if (DateTime.UtcNow < secondCarrotWaitUntil)
+            {
+                return;
+            }
         }
 
+        secondCarrotWaitUntil = DateTime.MinValue;
         CompleteCurrentAuthored();
     }
 
@@ -1683,6 +1474,19 @@ public sealed class CarrotHunterService
         }
 
         vnav.Stop();
+
+        // Don't stop right away here, or "Cast Return after hunt" is skipped.
+        if (!treasureConfig.CarrotHuntScoutWithoutItem && !InventoryItemAssist.Has(FortuneCarrotItemId))
+        {
+            BocchiChat.PrintError(chat, uiConfig, translator.T(".treasure.carrot_hunt_out_of_carrots"));
+            if (!TryReturnBeforeStop("out of Fortune Carrots"))
+            {
+                Teardown();
+            }
+
+            return;
+        }
+
         RecalculateAndAdvance();
     }
 
@@ -1726,193 +1530,31 @@ public sealed class CarrotHunterService
             .FirstOrDefault(o => Vector3.Distance(position, o.Position) <= BunnySearchRadius);
     }
 
-    private void ClearHop()
-    {
-        hopDeparture = null;
-        hopArrival = null;
-        activeTeleportChain = null;
-        aetheryteApproachSince = null;
-    }
+    private void ClearHop() => travelLeg.Cancel();
 
-    private void MaybeMount(Vector3 destination)
-    {
-        if (ninjaHideRequired)
-        {
-            return;
-        }
-
-        if (ninjaHide.IsStealthed
-            && !ninjaHide.TryEndStealthForTravel(StillThreatenedForRemount))
-        {
-            return;
-        }
-
-        MountWait.TryCastIfNeeded(
-            conditions,
-            objects,
-            destination,
-            movementConfig.ShouldAutoMount,
-            movementConfig.PreferredMountId,
-            inBaseCamp: false);
-    }
-
-    private bool TryNavigateToward(Vector3 destination, float arrivalRadius)
+    private bool TryNavigateToward(Vector3 destination, uint? baseId)
     {
         if (!ApplyNinjaHideGate())
         {
+            travelLeg.Cancel();
             return false;
         }
 
-        if (!vnav.IsRunning() && !vnav.IsPathfinding()
-            && player.Position.Distance2D(destination) > arrivalRadius)
+        bool stayOnFoot = hide.StayOnFoot();
+        travelLeg.Go(destination, HuntDistances.ArrivalRadius(baseId), stayOnFoot ? MovementOptions.OnFoot : null, baseId, returnFirst: !stayOnFoot);
+
+        // A fight breaks the route; retry it instead of skipping the spot.
+        if (travelLeg.Failed && conditions[ConditionFlag.InCombat])
         {
-            vnav.PathfindAndMoveCloseTo(destination, false, arrivalRadius);
+            travelLeg.Cancel();
+            return false;
         }
 
-        MaybeMount(destination);
         return true;
     }
 
-    private bool ApplyNinjaHideGate()
-    {
-        if (!treasureConfig.UseNinjaHideOnDangerousRoutes)
-        {
-            ClearNinjaHideRequirement();
-            return true;
-        }
-
-        UpdateNinjaHideRequired();
-
-        if (!ninjaHideRequired)
-        {
-            ninjaHide.RestorePreviousGearsetIfNeeded();
-            return true;
-        }
-
-        if (conditions[ConditionFlag.InCombat])
-        {
-            return true;
-        }
-
-        if (ninjaHide.EnsureReady(treasureConfig.NinjaGearsetNumber))
-        {
-            if (treasureConfig.UseOccultSprintWhileHidden)
-            {
-                ninjaHide.TryOccultSprintWhileHidden();
-            }
-
-            return true;
-        }
-
-        if (!ninjaHide.CanBecomeNinja(treasureConfig.NinjaGearsetNumber))
-        {
-            log.Warning(
-                "Ninja Hide is on but the gearset is not a Ninja set and you are not on Ninja — skipping Hide for this threat");
-            ClearNinjaHideRequirement();
-            return true;
-        }
-
-        vnav.Stop();
-        pathfinder.Stop();
-        return false;
-    }
-
-    private void UpdateNinjaHideRequired()
-    {
-        ninjaHideRequired = ninjaHideRouteGate.UpdateRequired(
-            objects,
-            player.Position,
-            ninjaHideRequired,
-            ninjaHide.IsMounted,
-            treasureConfig.KnowledgeHideOffset,
-            treasureConfig.KnowledgeThreatEnterDistance,
-            treasureConfig.KnowledgeThreatExitDistance);
-    }
-
-    private bool StillThreatenedForRemount() =>
-        ninjaHideRouteGate.ShouldKeepStealthForThreats(
-            objects,
-            player.Position,
-            treasureConfig.KnowledgeHideOffset,
-            treasureConfig.KnowledgeThreatExitDistance);
-
-    private void ClearNinjaHideRequirement()
-    {
-        ninjaHideRequired = false;
-        ninjaHideRouteGate.Reset();
-    }
-
-    private void MaintainNinjaHideDuringInteract()
-    {
-        if (!treasureConfig.UseNinjaHideOnDangerousRoutes || !ninjaHideRequired)
-        {
-            return;
-        }
-
-        if (conditions[ConditionFlag.InCombat])
-        {
-            return;
-        }
-
-        _ = ninjaHide.EnsureReady(treasureConfig.NinjaGearsetNumber);
-    }
-
-    private bool TryRecoverFromStuckWalk(int authoredId, float distance)
-    {
-        if (distance <= HuntDistances.StuckNearRadius)
-        {
-            ResetFarStuckWatch();
-            return false;
-        }
-
-        switch (farStuckWatch.Tick(authoredId, distance))
-        {
-            case WalkStuckWatch.Action.Nudge:
-                TryIssueStuckNudge();
-                return true;
-            case WalkStuckWatch.Action.GiveUp:
-                log.Information(
-                    "Carrot hunt: giving up on authored {Id} after stuck recoveries",
-                    authoredId);
-                SkipCurrentAuthored();
-                return true;
-            case WalkStuckWatch.Action.Repath:
-                if (!HuntDistances.IsSameFloor(player.Position, currentTargetPosition))
-                {
-                    log.Debug(
-                        "Carrot hunt: still stuck on authored {Id} (wrong floor) — re-routing via camp/aethernet",
-                        authoredId);
-                    pathfinder.Stop();
-                    vnav.Stop();
-                    BeginRouteToCurrentAuthored();
-                    return true;
-                }
-
-                log.Debug(
-                    "Carrot hunt: still stuck on authored {Id} after nudge — repathing",
-                    authoredId);
-                pathfinder.Stop();
-                vnav.Stop();
-                vnav.PathfindAndMoveCloseTo(currentTargetPosition, false, OpenTreasureCofferChain.PathArrivalRange);
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private void TryIssueStuckNudge()
-    {
-        Vector3 nudge = PathfindingNudge.LateralFrom(player.Position, currentTargetPosition);
-
-        log.Debug(
-            "Carrot hunt: stuck approaching authored {Id} — nudging sideways",
-            currentAuthored?.Id ?? 0);
-        pathfinder.Stop();
-        vnav.Stop();
-        vnav.PathfindAndMoveCloseTo(nudge, false, 1.5f);
-    }
-
-    private void ResetFarStuckWatch() => farStuckWatch.Reset();
+    private bool ApplyNinjaHideGate() =>
+        hide.Apply(treasureConfig.KnowledgeThreatEnterDistance, treasureConfig.KnowledgeThreatExitDistance);
 
     private bool MaybeDismountNear(float distance)
     {
@@ -1926,7 +1568,7 @@ public sealed class CarrotHunterService
             return false;
         }
 
-        // Fortune Carrot use requires being on foot (chests do not).
+        // A Fortune Carrot can only be used on foot.
         if (!DismountAssist.TryDismount(conditions))
         {
             return false;
@@ -1940,45 +1582,11 @@ public sealed class CarrotHunterService
         return true;
     }
 
-    private bool IsStuckNearTarget(float distance)
-    {
-        if (distance > HuntDistances.StuckNearRadius)
-        {
-            ResetApproachProgress();
-            return false;
-        }
-
-        DateTime now = DateTime.UtcNow;
-        if (approachLastProgressUtc == DateTime.MinValue || distance < approachBestDistance - 0.5f)
-        {
-            approachBestDistance = distance;
-            approachLastProgressUtc = now;
-            return false;
-        }
-
-        if (now - approachLastProgressUtc < HuntDistances.StuckNearTimeout)
-        {
-            return false;
-        }
-
-        log.Debug(
-            "Carrot hunt: stuck near target at {Dist:F1}y — trying interact from here",
-            distance);
-        return true;
-    }
-
-    private void ResetApproachProgress()
-    {
-        approachBestDistance = float.MaxValue;
-        approachLastProgressUtc = DateTime.MinValue;
-    }
-
     private void ClearCurrent()
     {
         currentAuthored = null;
         currentLiveCarrotId = null;
         currentTargetPosition = Vector3.Zero;
-        ClearWalkVias();
         itemUseIssued = false;
         itemUseIssuedAt = DateTime.MinValue;
         fortuneCarrotCountAtIssue = -1;
@@ -1988,12 +1596,9 @@ public sealed class CarrotHunterService
         usedLiveCarrotIdsAtPad.Clear();
         gaveUpLiveCarrotIds.Clear();
         ClearEmptyPadCandidate();
-        ResetApproachProgress();
-        ResetFarStuckWatch();
         ClearHop();
         campReturn.Detach();
         returnThenStop = false;
-        returnThenAethernet = false;
     }
 
     private bool TryUseFortuneCarrot(bool manual = false)
@@ -2017,7 +1622,7 @@ public sealed class CarrotHunterService
     {
         chainManager.CancelWhere(name => name.StartsWith("CarrotHunt", StringComparison.Ordinal));
         campReturn.Detach();
-        activeTeleportChain = null;
+        travelLeg.Cancel();
         vnav.Stop();
         pathfinder.Stop();
     }
@@ -2031,7 +1636,7 @@ public sealed class CarrotHunterService
 
     private void FinishRoute()
     {
-        BocchiChat.Print(chat, uiConfig, FinishedRouteMessage);
+        BocchiChat.Print(chat, uiConfig, translator.T(".treasure.carrot_hunt_finished"));
         Teardown();
         if (treasureConfig.StartModeAfterHunt != HuntEndStartMode.None)
         {
@@ -2054,10 +1659,10 @@ public sealed class CarrotHunterService
         finishedAuthoredIds.Clear();
         tour.Clear();
         tourIndex = 0;
-        ClearNinjaHideRequirement();
+        hide.Clear();
         ClearCurrent();
         stopwatch.Reset();
-        // Stopping mid-Return or mid-teleport must cancel that chain, or it still carries you off afterwards.
+        // Cancel a running Return or teleport too, or it still carries you off afterwards.
         SoftStopMovementForPause();
         ninjaHide.RestorePreviousGearsetIfNeeded();
         pandoraAutoOpen.Release();

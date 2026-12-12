@@ -1,29 +1,23 @@
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Aethernet;
 using BOCCHI.Common.Data.SupportJobs;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
-using BOCCHI.Common.Targeting;
 using BOCCHI.Treasure.ChainRecipes;
 using BOCCHI.Treasure.Data;
 using BOCCHI.Treasure.Hunt;
-using BOCCHI.Treasure.Services;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using ECommons.Throttlers;
-using FFXIVClientStructs.FFXIV.Client.Game.Object;
-using FFXIVClientStructs.FFXIV.Client.LayoutEngine;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
-using FFXIVClientStructs.Interop;
-using FFXIVClientStructs.STD;
 using Ocelot.Chain;
-using Ocelot.Chain.Extensions;
 using Ocelot.Config;
 using Ocelot.Extensions;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Pathfinding;
@@ -32,7 +26,6 @@ using Ocelot.Services.Translation;
 using Ocelot.Windows;
 using System.Diagnostics;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using TreasureSheet = Lumina.Excel.Sheets.Treasure;
 using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
 
@@ -41,9 +34,9 @@ namespace BOCCHI.Treasure.Services;
 public class TreasureHunterService
 (
     TreasureConfig config,
-    MovementConfig movementConfig,
     IZoneProvider zones,
     IVNavmeshIpc vnav,
+    IMappingTheRealmIpc mtr,
     IPathfinder pathfinder,
     IChainFactory chains,
     IChainManager chainManager,
@@ -53,68 +46,29 @@ public class TreasureHunterService
     IDataManager data,
     IDalamudPluginInterface plugin,
     IPluginLog log,
-    IGameGui gui,
     ITreasureTracker tracker,
     ISupportJobFactory supportJobs,
     IClientState client,
     IAutomationModeGuard modeGuard,
     IMp3SoundPlayer sounds,
     NinjaHideAssist ninjaHide,
+    NinjaHideTravelGate hide,
     IChatGui chat,
     UIConfig uiConfig,
     ITranslator<MainWindow> translator,
     IConfigSaver configSaver,
     PandoraAutoOpenHold pandoraAutoOpen,
-    CofferLocationSyncService cofferLocations
+    MappingTheRealmTrips trips
 ) : ITreasureHunter, IOnUpdate, IOnStop
 {
-    private const float CofferOpenAttemptRadius = 75f;
 
     private const float ResumeNearPlayerMinDistance = 150f;
 
     private static readonly TimeSpan SightCountWait = TimeSpan.FromSeconds(8);
 
-    private static readonly TimeSpan StuckViaTimeout = TimeSpan.FromSeconds(10);
-
-    private const float StuckViaSkipRadius = 12f;
-
-    private const float StuckProgressThreshold = 1.5f;
-
-    private const float StuckDetectionMinDistance = OpenTreasureCofferChain.PreferredOpenDistance;
-
-    private const float StuckEmptySkipRadius = 15f;
-
-    /// <summary>
-    ///     Mesh / chest collision can park 3–5y out; still interactable. Used after a stuck nudge
-    ///     or once the player has stalled this close (see <see cref="CloseStallOpenDelay" />).
-    /// </summary>
-    private const float StuckOpenSlack = 3.5f;
-
-    /// <summary>
-    ///     Standing still inside the stuck-open band this long counts as parked — open from here
-    ///     instead of waiting ~12s for the stuck nudge (FATE yields used to win that race).
-    /// </summary>
-    private static readonly TimeSpan CloseStallOpenDelay = TimeSpan.FromSeconds(2);
-
-    /// <summary>Movement below this (2D) while parked near the coffer still counts as stalled.</summary>
-    private const float CloseStallMoveTolerance = 0.5f;
-
-    /// <summary>
-    ///     Live unopened coffer this close (2D, same floor) means the pad is about to be opened —
-    ///     <see cref="IsFinishingCoffer" /> asks Illegal Mode to hold its FATE/CE yield.
-    /// </summary>
-    private const float FinishingCofferRadius = 12f;
-
-    private readonly WalkStuckWatch padStuckWatch = new(new WalkStuckWatch.Options(
-        NudgeAfter: TimeSpan.FromSeconds(12),
-        EscalateAfter: TimeSpan.FromSeconds(30),
-        MaxEscalations: 0));
-
     private readonly EmptyPadConfirm emptyPadConfirm = new();
 
-    private readonly CampReturnSession campReturn = new("TreasureHunt::Return");
-
-    private static readonly TimeSpan SameDestRepathCooldown = TimeSpan.FromSeconds(2.5);
+    private readonly CampReturnSession campReturn = trips.CreateCampReturn("TreasureHunt::Return");
 
     private readonly List<TreasureLayoutDatum> layoutTreasure = [];
 
@@ -125,6 +79,9 @@ public class TreasureHunterService
     private readonly List<HuntPathfinderStep> steps = [];
     private readonly HashSet<uint> checkedNodeIds = [];
     private readonly HashSet<uint> stuckSkippedNodeIds = [];
+
+    private readonly HashSet<uint> divertedFromNodeIds = [];
+    private readonly Dictionary<uint, DateTime> padEmptySince = [];
     private readonly HashSet<uint> lastCompletedRunNodeIds = [];
 
     private readonly Stopwatch stopwatch = new();
@@ -136,7 +93,7 @@ public class TreasureHunterService
     private bool waitingForSightCounts;
     private bool sessionStartSightArmed;
     private DateTime sightCastUtc = DateTime.MinValue;
-    private int locationsSinceLastSight;
+    private int checkedAtLastSight;
 
     private static readonly TimeSpan FreshSightReuseWindow = TimeSpan.FromSeconds(45);
     private HashSet<uint> excludedNodeIdsForNextRun = [];
@@ -146,52 +103,15 @@ public class TreasureHunterService
 
     private bool pendingRepathNearPlayer;
 
-    private bool pendingSessionCampReturn;
-
     private uint? pendingEntryNodeId;
 
     private readonly Dictionary<uint, string> authoredNodeSegments = [];
 
     private readonly Dictionary<uint, int> authoredNodeOrder = [];
 
-    private bool ninjaHideRequired;
-
-    private readonly NinjaHideRouteGate ninjaHideRouteGate = new();
-
-    private readonly List<Vector3> walkVias = [];
-
-    private int walkViaIndex;
-
-    /// <summary>First <see cref="walkVias"/> entries from path overrides — never distance-skipped.</summary>
-    private int walkOverrideViaCount;
-
-    private int walkViaStepIndex = -1;
-    private int viaStuckIndex = -1;
-    private float viaStuckBestDistance = float.MaxValue;
-    private DateTime viaStuckStartedUtc = DateTime.MinValue;
-
-    private Vector3? lastNavigateTarget;
-
-    private DateTime lastNavigateIssuedUtc = DateTime.MinValue;
-
-    private DateTime holdNavigateUntilUtc = DateTime.MinValue;
-
-    /// <summary>Where the player last settled inside the stuck-open band of the current coffer.</summary>
-    private Vector3? closeStallAnchor;
-
-    private DateTime closeStallSinceUtc = DateTime.MinValue;
-
-    /// <summary>
-    ///     Live coffer XZ for the current WalkToNode. Sticky so a one-tick miss in the object
-    ///     table cannot flip pathing back to the authored pad and tug-of-war with the chest.
-    /// </summary>
     private uint? walkLiveBindNodeId;
 
     private Vector3? walkLiveBindPosition;
-
-    private bool navigateClosingOnDestination;
-
-    private Vector3? navigateClosingForDestination;
 
     public void OnStop() => Teardown();
 
@@ -203,12 +123,18 @@ public class TreasureHunterService
 
     private int hopFailures;
 
+    private Vector3? lastFailedTripFrom;
+
+    private readonly MappingTheRealmTrip travelLeg = trips.Create("TreasureHunt::Travel");
+
     public void Update()
     {
         if (!Running)
         {
             return;
         }
+
+        travelLeg.CancelIfUnused();
 
         if (!zones.GetZone().IsOccultCrescentZone())
         {
@@ -274,7 +200,7 @@ public class TreasureHunterService
             return;
         }
 
-        // You may be back at base camp now; walking straight to the old coffer from there is the long way.
+        // You may be at base camp now, so the old route no longer fits.
         if (wasDown)
         {
             wasDown = false;
@@ -285,7 +211,7 @@ public class TreasureHunterService
 
         if (activeChain is { IsCompleted: false })
         {
-            MaintainNinjaHideDuringInteract();
+            hide.MaintainDuringInteract();
             if (EzThrottler.Throttle("TreasureHunt::IdleOpenChain", 60000))
             {
                 log.Debug("Treasure hunt idle: open chain running step={Step}", DescribeCurrentStep());
@@ -320,40 +246,16 @@ public class TreasureHunterService
             List<uint> validNodes = GetValidNodesForNextPlan();
             if (pendingPreferStartNode is uint preferLatch
                 && !validNodes.Contains(preferLatch)
-                && layoutById.TryGetValue(preferLatch, out TreasureLayoutDatum preferLayout))
+                && layoutById.TryGetValue(preferLatch, out TreasureLayoutDatum preferLayout)
+                && preferLayout.Level <= (maxLevelOverrideForNextRun ?? config.HuntMaxLevel))
             {
-                List<TreasureData> authored = zones.GetZone().GetTreasureData();
-                IReadOnlyList<CrowdsourcedCofferCandidate> liveSpots = cofferLocations.GetAcceptedForCurrentZone();
-                if (IsHuntPadAllowed(
-                        preferLayout,
-                        authored,
-                        liveSpots,
-                        maxLevelOverrideForNextRun ?? config.HuntMaxLevel,
-                        authored.Exists(d => d.Position.HasValue),
-                        liveSpots.Count > 0))
-                {
-                    checkedNodeIds.Remove(preferLatch);
-                    validNodes.Insert(0, preferLatch);
-                }
+                checkedNodeIds.Remove(preferLatch);
+                validNodes.Insert(0, preferLatch);
             }
 
             steps.Clear();
-            List<uint> nearbyPrefix = FindAllLiveNearbyPreferNodes(validNodes);
-            if (pendingPreferStartNode is uint latch && validNodes.Contains(latch))
-            {
-                nearbyPrefix.Remove(latch);
-                nearbyPrefix.Insert(0, latch);
-            }
-
+            uint? divertTarget = pendingPreferStartNode is uint latch && validNodes.Contains(latch) ? latch : null;
             pendingPreferStartNode = null;
-            foreach (uint preferId in nearbyPrefix)
-            {
-                if (!validNodes.Contains(preferId))
-                {
-                    checkedNodeIds.Remove(preferId);
-                    validNodes.Add(preferId);
-                }
-            }
 
             RefreshAuthoredSegmentCache(pathPlanner);
 
@@ -367,41 +269,20 @@ public class TreasureHunterService
             string? currentSegment = repathNearPlayer
                 ? null
                 : TryGetCurrentSegment(validNodes, entryNodeId);
+            Func<uint, bool>? keep = null;
             if (currentSegment != null)
             {
-                nearbyPrefix = nearbyPrefix
-                    .Where(id => authoredNodeSegments.GetValueOrDefault(id) == currentSegment)
-                    .ToList();
-                nearbyPrefix = FilterNearbyPrefixToAuthoredFrontier(nearbyPrefix, validNodes, currentSegment);
+                uint? frontier = TryGetAuthoredFrontier(validNodes, currentSegment);
+                keep = id => authoredNodeSegments.GetValueOrDefault(id) == currentSegment && (frontier == null || id == frontier);
             }
+
+            List<uint> nearbyPrefix = LiveDivert.RouteStart(FindAllLiveNearbyPreferNodes(validNodes), divertTarget, keep);
 
             steps.AddRange(
                 pathPlanner
                     .FindPath(player.Position, validNodes, nearbyPrefix, continueAfter, entryNodeId)
                     .GetAwaiter()
                     .GetResult());
-
-            if (pendingSessionCampReturn)
-            {
-                pendingSessionCampReturn = false;
-                bool alreadyInCamp = zones.GetZone().IsInBasecamp();
-                if (steps.Count > 0 && steps[0].Type == HuntPathfinderStepType.WalkToNode)
-                {
-                    uint firstNode = steps[0].NodeId;
-                    steps.RemoveAt(0);
-                    steps.InsertRange(0, pathPlanner.BuildEntryLeg(firstNode, alreadyInCamp));
-                }
-                else if (!alreadyInCamp
-                         && (steps.Count == 0
-                             || steps[0].Type != HuntPathfinderStepType.ReturnToBaseCamp))
-                {
-                    steps.Insert(0, HuntPathfinderStep.ReturnToBaseCamp());
-                }
-
-                log.Debug(
-                    "Treasure hunt: prepended session-start camp entry (alreadyInCamp={Already})",
-                    alreadyInCamp);
-            }
 
             pathPlanner = null;
             StepIndex = 0;
@@ -455,6 +336,23 @@ public class TreasureHunterService
             return;
         }
 
+        if (activeChain == null
+            && EzThrottler.Throttle("TreasureHunt::TrimEmpty", 500)
+            && TrimNearbyEmptyPads(confirmNow: false) is > 0 and var dropped)
+        {
+            log.Debug("Treasure hunt: dropped {Count} empty spot(s) on the way", dropped);
+            if (GetCurrentStep() is { Type: HuntPathfinderStepType.WalkToNode } walking && checkedNodeIds.Contains(walking.NodeId))
+            {
+                FinishCurrentPad();
+                return;
+            }
+
+            // Don't re-plan here: it stops the current walk.
+            steps.RemoveAll(s => s.Type == HuntPathfinderStepType.WalkToNode
+                                 && checkedNodeIds.Contains(s.NodeId)
+                                 && steps.IndexOf(s) > StepIndex);
+        }
+
         if (steps.Count == 0 || StepIndex >= steps.Count)
         {
             if (TryQueueReturnAfterHunt("route finished"))
@@ -473,7 +371,6 @@ public class TreasureHunterService
             {
                 LastCheckedNodeId = completed.NodeId;
                 checkedNodeIds.Add(completed.NodeId);
-                locationsSinceLastSight++;
                 FinishCurrentPad();
 
                 if (activeChain is { IsCompleted: true })
@@ -486,9 +383,6 @@ public class TreasureHunterService
 
             StepIndex++;
             StepDistance = 0f;
-            walkViaStepIndex = -1;
-            walkVias.Clear();
-            walkViaIndex = 0;
         }
 
         if (activeChain is { IsCompleted: true })
@@ -501,20 +395,13 @@ public class TreasureHunterService
     {
         int next = StepIndex + 1;
         return next < steps.Count
-               && steps[next].Type is HuntPathfinderStepType.ReturnToBaseCamp
-                   or HuntPathfinderStepType.TeleportToAethernet
-                   or HuntPathfinderStepType.WalkToAethernet;
+               && steps[next].Type is HuntPathfinderStepType.ReturnToBaseCamp;
     }
 
     private void FinishCurrentPad()
     {
-        walkViaStepIndex = -1;
-        walkVias.Clear();
-        walkViaIndex = 0;
         StepDistance = 0f;
-        ClearNavigateIssue();
         ClearWalkLiveBind();
-        ClearNavigateClosingLatch();
 
         if (NextStepIsTravelHop())
         {
@@ -539,6 +426,12 @@ public class TreasureHunterService
         && config.SkipUnsafeTreasureWindows
         && IsUnsafeTreasureWindow();
 
+    /// <summary>
+    ///     blackappleD fork: a live unopened coffer this close (2D, same floor) means the pad is about to be
+    ///     opened — <see cref="IsFinishingCoffer" /> asks Illegal Mode to hold its FATE/CE yield.
+    /// </summary>
+    private const float FinishingCofferRadius = 12f;
+
     /// <inheritdoc />
     public bool IsFinishingCoffer
     {
@@ -554,13 +447,12 @@ public class TreasureHunterService
                 return true;
             }
 
-            if (GetCurrentStep() is not { Type: HuntPathfinderStepType.WalkToNode } step
-                || !TryGetLayout(step.NodeId, out TreasureLayoutDatum layout))
+            if (GetCurrentStep() is not { Type: HuntPathfinderStepType.WalkToNode } step)
             {
                 return false;
             }
 
-            IGameObject? live = FindTreasureForLayout(layout.Position, step.NodeId);
+            IGameObject? live = FindCoffer(step.NodeId);
             return live != null
                    && !OpenTreasureCofferChain.IsOpenedOrLooted(live)
                    && player.Position.Distance2D(live.Position) <= FinishingCofferRadius
@@ -592,7 +484,7 @@ public class TreasureHunterService
 
     public bool IsVnavAvailable => vnav.IsAvailable();
 
-    public bool IsVnavReady => vnav.IsNavmeshReady();
+    public bool IsVnavReady => vnav.IsNavmeshReady() && mtr.IsAvailable;
 
     public void Toggle()
     {
@@ -646,10 +538,6 @@ public class TreasureHunterService
         steps.Clear();
         StepIndex = 0;
         StepDistance = 0f;
-        walkViaStepIndex = -1;
-        walkViaIndex = 0;
-        walkVias.Clear();
-        ResetViaStuckWatch();
         pendingStartSight = false;
         waitingForSightCounts = false;
         sightCastUtc = DateTime.MinValue;
@@ -676,6 +564,7 @@ public class TreasureHunterService
         Paused = false;
         wasDown = false;
         hopFailures = 0;
+        lastFailedTripFrom = null;
         steps.Clear();
         layoutTreasure.Clear();
         layoutById.Clear();
@@ -683,20 +572,18 @@ public class TreasureHunterService
         waitingForSightCounts = false;
         sessionStartSightArmed = false;
         sightCastUtc = DateTime.MinValue;
-        locationsSinceLastSight = 0;
-        ClearNinjaHideRequirement();
+        checkedAtLastSight = 0;
+        hide.Clear();
         pendingPreferStartNode = null;
         pendingRepathNearPlayer = false;
-        pendingSessionCampReturn = false;
         pendingEntryNodeId = null;
         authoredNodeSegments.Clear();
         authoredNodeOrder.Clear();
         checkedNodeIds.Clear();
         stuckSkippedNodeIds.Clear();
+        divertedFromNodeIds.Clear();
         ClearEmptyPadCandidate();
         ClearWalkLiveBind();
-        ClearNavigateClosingLatch();
-        ResetStuckWatch();
         if (!ManagedByPotsTreasure)
         {
             lastCompletedRunNodeIds.Clear();
@@ -723,14 +610,12 @@ public class TreasureHunterService
                 config.LastSouthHornStartSegment = startSegment;
                 configSaver.Save();
                 pendingEntryNodeId = pathPlanner.TryGetSegmentFirstNode(startSegment);
-                pendingSessionCampReturn = true;
             }
 
             log.Debug(
-                "Treasure hunt South Horn: start segment {Segment} (chest {Pad}); camp entry pending (inCamp={InCamp})",
+                "Treasure hunt South Horn: start segment {Segment} (chest {Pad})",
                 startSegment ?? "-",
-                pendingEntryNodeId?.ToString() ?? "-",
-                zone.IsInBasecamp());
+                pendingEntryNodeId?.ToString() ?? "-");
         }
 
         Running = true;
@@ -774,7 +659,7 @@ public class TreasureHunterService
 
         Paused = true;
         SoftStopMovement();
-        ClearNinjaHideRequirement();
+        hide.Clear();
         ninjaHide.EndStealthForInteract(keepNinjaWhileThreatened: false);
         stopwatch.Stop();
         log.Debug(
@@ -917,258 +802,19 @@ public class TreasureHunterService
         pathfinder.Stop();
         vnav.Stop();
         activeChain = null;
+        travelLeg.Cancel();
         campReturn.Detach();
-        ClearNavigateIssue();
-        ClearNavigateClosingLatch();
-        ResetStuckWatch();
     }
 
-    private bool TryRecoverFromStuckWalk(HuntPathfinderStep step, float distance)
-    {
-        // Standing right above or below the coffer on another floor is stuck too; without this it waits there forever.
-        if (distance <= StuckDetectionMinDistance
-            && (!TryGetLayout(step.NodeId, out TreasureLayoutDatum pad) || IsSameFloor(pad.Position)))
-        {
-            padStuckWatch.Reset();
-            return false;
-        }
-
-        switch (padStuckWatch.Tick(step.NodeId, distance, pathfinding: vnav.IsPathfinding()))
-        {
-            case WalkStuckWatch.Action.Nudge:
-                TryIssueStuckNudge(step);
-                return true;
-            case WalkStuckWatch.Action.GiveUp:
-                log.Warning(
-                    "Treasure hunt appears stuck reaching coffer {NodeId}; excluding it and recalculating the route",
-                    step.NodeId);
-                checkedNodeIds.Add(step.NodeId);
-                stuckSkippedNodeIds.Add(step.NodeId);
-                LastCheckedNodeId = step.NodeId;
-                FinishCurrentPad();
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private void TryIssueStuckNudge(HuntPathfinderStep step)
-    {
-        ZoneId zoneId = zones.GetZone().ZoneId;
-
-        if (TreasureHuntPathOverrides.IsDensePackApproach(zoneId, step.NodeId))
-        {
-            log.Debug(
-                "Treasure hunt stuck near {NodeId} — skipping lateral nudge (dense pack); waiting for skip timeout",
-                step.NodeId);
-            PauseStuckApproachWithoutNudge();
-            return;
-        }
-
-        if (config.UseNinjaHideOnDangerousRoutes
-            && (ninjaHide.IsStealthed || ninjaHideRequired || StillThreatenedForRemount()))
-        {
-            log.Debug(
-                "Treasure hunt stuck near {NodeId} — skipping lateral nudge while Hidden / threatened",
-                step.NodeId);
-            PauseStuckApproachWithoutNudge();
-            return;
-        }
-
-        Vector3 dest = walkLiveBindNodeId == step.NodeId && walkLiveBindPosition is { } live
-            ? live
-            : TryGetLayout(step.NodeId, out TreasureLayoutDatum layout)
-                ? layout.Position
-                : player.Position;
-
-        if (TreasurePathing.TrySnapToNavmesh(dest, player.Position.Y, vnav, out Vector3 pathableDest))
-        {
-            dest = pathableDest;
-        }
-
-        Vector3 nudge = PathfindingNudge.LateralFrom(player.Position, dest);
-        if (TreasurePathing.TrySnapToNavmesh(nudge, player.Position.Y, vnav, out Vector3 pathableNudge))
-        {
-            nudge = pathableNudge;
-        }
-
-        log.Debug("Treasure hunt stuck near {NodeId} — nudging sideways around geometry (#156)", step.NodeId);
-        pathfinder.Stop();
-        vnav.Stop();
-        ClearNavigateClosingLatch();
-        lastNavigateTarget = nudge;
-        lastNavigateIssuedUtc = DateTime.UtcNow;
-        holdNavigateUntilUtc = DateTime.UtcNow + TimeSpan.FromSeconds(3);
-        vnav.PathfindAndMoveCloseTo(nudge, false, 1.5f);
-    }
-
-    private void PauseStuckApproachWithoutNudge()
-    {
-        pathfinder.Stop();
-        vnav.Stop();
-        ClearNavigateClosingLatch();
-        holdNavigateUntilUtc = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        padStuckWatch.CapEscalateAfter(TimeSpan.FromSeconds(8));
-    }
-
-    private bool TrySkipEmptyAfterStuckNudge(HuntPathfinderStep step, Vector3 layoutDestination, float dist2d)
-    {
-        if (!padStuckWatch.NudgeIssued || !IsSameFloor(layoutDestination) || dist2d > StuckEmptySkipRadius)
-        {
-            return false;
-        }
-
-        log.Debug(
-            "Treasure hunt: still no live coffer at {NodeId} after stuck nudge ({Dist:F0}y) — skipping",
-            step.NodeId,
-            dist2d);
-        checkedNodeIds.Add(step.NodeId);
-        stuckSkippedNodeIds.Add(step.NodeId);
-        LastCheckedNodeId = step.NodeId;
-        emptyPadConfirm.Clear();
-        ResetStuckWatch();
-        FinishCurrentPad();
-        return true;
-    }
-
-    private void ResetStuckWatch()
-    {
-        padStuckWatch.Reset();
-        closeStallAnchor = null;
-    }
-
-    /// <summary>
-    ///     True once the player has sat inside the stuck-open band without moving for
-    ///     <see cref="CloseStallOpenDelay" /> — vnav parked against collision short of 3.5y.
-    /// </summary>
-    private bool IsStalledNearCoffer(float dist2d)
-    {
-        if (dist2d > OpenTreasureCofferChain.PreferredOpenDistance + StuckOpenSlack)
-        {
-            closeStallAnchor = null;
-            return false;
-        }
-
-        Vector3 here = player.Position;
-        if (closeStallAnchor is not { } anchor || anchor.Distance2D(here) > CloseStallMoveTolerance)
-        {
-            closeStallAnchor = here;
-            closeStallSinceUtc = DateTime.UtcNow;
-            return false;
-        }
-
-        return DateTime.UtcNow - closeStallSinceUtc >= CloseStallOpenDelay;
-    }
-
-    private void ResetViaStuckWatch()
-    {
-        viaStuckIndex = -1;
-        viaStuckBestDistance = float.MaxValue;
-        viaStuckStartedUtc = DateTime.MinValue;
-    }
-
-    private bool TrySkipStuckVia(uint nodeId, float distance)
-    {
-        DateTime now = DateTime.UtcNow;
-        if (vnav.IsPathfinding() || now < holdNavigateUntilUtc)
-        {
-            viaStuckStartedUtc = now;
-            return false;
-        }
-
-        if (viaStuckIndex != walkViaIndex)
-        {
-            viaStuckIndex = walkViaIndex;
-            viaStuckBestDistance = distance;
-            viaStuckStartedUtc = now;
-            return false;
-        }
-
-        if (distance < viaStuckBestDistance - StuckProgressThreshold)
-        {
-            viaStuckBestDistance = distance;
-            viaStuckStartedUtc = now;
-            return false;
-        }
-
-        if (now - viaStuckStartedUtc < StuckViaTimeout)
-        {
-            return false;
-        }
-
-        if (distance > StuckViaSkipRadius)
-        {
-            return false;
-        }
-
-        log.Warning(
-            "Treasure hunt: skipping stuck via {ViaIndex} toward node {NodeId} (dist {Dist:F1})",
-            walkViaIndex,
-            nodeId,
-            distance);
-        walkViaIndex++;
-        ResetViaStuckWatch();
-        vnav.Stop();
-        pathfinder.Stop();
-        return true;
-    }
-
-    private List<uint> FindAllLiveNearbyPreferNodes(IReadOnlyList<uint> validNodes)
-    {
-        if (validNodes.Count == 0)
-        {
-            return [];
-        }
-
-        HashSet<uint> valid = validNodes.ToHashSet();
-        List<(TreasureCoffer Coffer, float Dist)> lives = [];
-        foreach (TreasureCoffer coffer in tracker.Treasures)
-        {
-            if (!coffer.IsValid() || !MatchesLiveHuntFilter(coffer))
-            {
-                continue;
-            }
-
-            float distToPlayer = player.Position.Distance2D(coffer.GetPosition());
-            if (distToPlayer > HuntDistances.NearbyLiveDivertRange)
-            {
-                continue;
-            }
-
-            lives.Add((coffer, distToPlayer));
-        }
-
-        if (lives.Count == 0)
-        {
-            return [];
-        }
-
-        lives.Sort((a, b) => a.Dist.CompareTo(b.Dist));
-        HashSet<uint> claimedPads = [];
-        List<uint> result = [];
-        foreach ((TreasureCoffer coffer, float distToPlayer) in lives)
-        {
-            uint? nodeId = FindNearestUnclaimedLayoutNode(
-                coffer.GetPosition(),
-                valid,
-                claimedPads,
-                HuntDistances.LayoutProximityRadiusSq);
-            if (nodeId is not uint id)
-            {
-                continue;
-            }
-
-            if (TreasureHuntPathOverrides.IsUnreachable(zones.GetZone().ZoneId, id))
-            {
-                continue;
-            }
-
-            claimedPads.Add(id);
-            result.Add(id);
-        }
-
-        return result;
-    }
+    private List<uint> FindAllLiveNearbyPreferNodes(IReadOnlyList<uint> validNodes) =>
+        tracker.Treasures
+            .Where(c => validNodes.Contains(c.Id)
+                        && c.IsValid()
+                        && MatchesLiveHuntFilter(c)
+                        && !TreasureHuntPathOverrides.IsUnreachable(zones.GetZone().ZoneId, c.Id))
+            .OrderBy(c => player.Position.Distance2D(c.GetPosition()))
+            .Select(c => c.Id)
+            .ToList();
 
     private bool MatchesLiveHuntFilter(TreasureCoffer coffer)
     {
@@ -1179,58 +825,6 @@ public class TreasureHunterService
         }
 
         return !config.HuntSilverChestsOnly || type == CofferType.Silver;
-    }
-
-    private bool HasUnopenedLiveHuntCofferNearPlayer(float range)
-    {
-        foreach (TreasureCoffer coffer in tracker.Treasures)
-        {
-            if (!coffer.IsValid() || !MatchesLiveHuntFilter(coffer))
-            {
-                continue;
-            }
-
-            if (player.Position.Distance2D(coffer.GetPosition()) <= range)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private uint? FindNearestUnclaimedLayoutNode(
-        Vector3 livePosition,
-        HashSet<uint> validNodes,
-        HashSet<uint> claimedPads,
-        float maxDistSq)
-    {
-        uint? bestId = null;
-        float bestDistSq = maxDistSq;
-        foreach (uint nodeId in validNodes)
-        {
-            if (claimedPads.Contains(nodeId))
-            {
-                continue;
-            }
-
-            if (!TryGetLayout(nodeId, out TreasureLayoutDatum layout))
-            {
-                continue;
-            }
-
-            float dist2d = layout.Position.Distance2D(livePosition);
-            float dist2dSq = dist2d * dist2d;
-            if (dist2dSq > bestDistSq)
-            {
-                continue;
-            }
-
-            bestDistSq = dist2dSq;
-            bestId = nodeId;
-        }
-
-        return bestId;
     }
 
     private bool TryReprioritizeNearbyLiveCoffer()
@@ -1246,27 +840,13 @@ public class TreasureHunterService
             return false;
         }
 
-        bool travelHop = current.Type is HuntPathfinderStepType.ReturnToBaseCamp
-            or HuntPathfinderStepType.TeleportToAethernet
-            or HuntPathfinderStepType.WalkToAethernet;
-
-        if (current.Type is not HuntPathfinderStepType.WalkToNode && !travelHop)
+        if (current.Type is not HuntPathfinderStepType.WalkToNode)
         {
             return false;
         }
 
-        float currentDist;
-        if (current.Type == HuntPathfinderStepType.WalkToNode)
-        {
-            currentDist = GetWalkNodeGoalDistance(current.NodeId);
-        }
-        else
-        {
-            currentDist = float.MaxValue;
-        }
-
-        if (current.Type == HuntPathfinderStepType.WalkToNode
-            && currentDist <= HuntDistances.NearbyLiveDivertMinCurrentDistance)
+        float currentDist = GetWalkNodeGoalDistance(current.NodeId);
+        if (currentDist <= HuntDistances.NearbyLiveDivertMinCurrentDistance)
         {
             return false;
         }
@@ -1276,41 +856,16 @@ public class TreasureHunterService
             return false;
         }
 
-        HashSet<uint> candidates = GetDivertCandidateNodes(current);
-        List<uint> remaining = GetValidNodesForNextPlan();
-        if (TryGetCurrentSegment(remaining, null) is string segment)
-        {
-            candidates.RemoveWhere(id =>
-                authoredNodeSegments.GetValueOrDefault(id) != segment);
-
-            if (TryGetAuthoredFrontier(remaining, segment) is uint frontier)
-            {
-                candidates.RemoveWhere(id =>
-                    id != frontier
-                    && !(checkedNodeIds.Contains(id)
-                         && !stuckSkippedNodeIds.Contains(id)
-                         && IsWalkGoalLiveNearby(id)));
-            }
-            else
-            {
-                candidates.Clear();
-            }
-        }
-
-        List<uint> nearby = FindAllLiveNearbyPreferNodes(candidates.ToList());
+        // Going by straight-line distance made the hunt swap between two coffers every 3 s.
+        List<uint> nearby = FindAllLiveNearbyPreferNodes(
+            GetDivertCandidateNodes(current).Where(id => LiveDivert.MayReturnTo(id, divertedFromNodeIds, checkedNodeIds)).ToList());
         if (nearby.Count == 0)
         {
             return false;
         }
 
         uint nearbyId = nearby[0];
-        if (!TryGetLayout(nearbyId, out TreasureLayoutDatum layout))
-        {
-            return false;
-        }
-
-        IGameObject? present = FindUnopenedTreasureNear(layout.Position, HuntDistances.MatchRadius)
-                               ?? FindTreasureForLayout(layout.Position, nearbyId);
+        IGameObject? present = FindCoffer(nearbyId);
         if (present == null || OpenTreasureCofferChain.IsOpenedOrLooted(present))
         {
             return false;
@@ -1318,28 +873,12 @@ public class TreasureHunterService
 
         float nearbyDist = player.Position.Distance2D(present.Position);
 
-        bool currentIsLiveNearby = current.Type == HuntPathfinderStepType.WalkToNode
-                                   && IsWalkGoalLiveNearby(current.NodeId);
-
-        if (currentIsLiveNearby)
-        {
-            if (nearbyDist + 5f >= currentDist)
-            {
-                return false;
-            }
-        }
-        else if (current.Type == HuntPathfinderStepType.WalkToNode
-                 && currentDist <= HuntDistances.EmptyPadSkipRadius)
-        {
-            return false;
-        }
-        else if (nearbyDist + HuntDistances.NearbyLiveDivertClearAdvantage >= currentDist
-                 && currentDist <= HuntDistances.NearbyLiveDivertRange)
+        if (!LiveDivert.IsWorthIt(IsWalkGoalLiveNearby(current.NodeId), nearbyDist, currentDist))
         {
             return false;
         }
 
-        // Stuck / unpathable pads must stay skipped — reclaiming them loops the wind jump (#173).
+        // Unreachable coffers must stay skipped, or the hunt keeps going back to them.
         if (stuckSkippedNodeIds.Contains(nearbyId))
         {
             return false;
@@ -1358,6 +897,7 @@ public class TreasureHunterService
 
         if (RecalculateRoute())
         {
+            divertedFromNodeIds.Add(current.NodeId);
             return true;
         }
 
@@ -1365,21 +905,8 @@ public class TreasureHunterService
         return false;
     }
 
-    private bool IsWalkGoalLiveNearby(uint nodeId)
-    {
-        if (!TryGetLayout(nodeId, out TreasureLayoutDatum layout))
-        {
-            return false;
-        }
-
-        IGameObject? present = FindTreasureForLayout(layout.Position, nodeId);
-        if (present == null || OpenTreasureCofferChain.IsOpenedOrLooted(present))
-        {
-            return false;
-        }
-
-        return player.Position.Distance2D(present.Position) <= HuntDistances.NearbyLiveDivertRange;
-    }
+    private bool IsWalkGoalLiveNearby(uint nodeId) =>
+        FindCoffer(nodeId) is { } present && !OpenTreasureCofferChain.IsOpenedOrLooted(present);
 
     private HashSet<uint> GetDivertCandidateNodes(HuntPathfinderStep current)
     {
@@ -1390,37 +917,15 @@ public class TreasureHunterService
         }
 
         int maxLevel = maxLevelOverrideForNextRun ?? config.HuntMaxLevel;
-        List<TreasureData> authored = zones.GetZone().GetTreasureData();
-        IReadOnlyList<CrowdsourcedCofferCandidate> liveSpots = cofferLocations.GetAcceptedForCurrentZone();
-        bool hasAuthoredPositions = authored.Exists(d => d.Position.HasValue);
-        bool hasCrowdsourced = liveSpots.Count > 0;
         foreach (TreasureLayoutDatum layout in layoutTreasure)
         {
-            if (ids.Contains(layout.Id))
+            if (layout.Level <= maxLevel
+                && MatchesHuntCofferFilter(layout.ModelId)
+                && !IsLayoutCofferOpened(layout.Id)
+                && !stuckSkippedNodeIds.Contains(layout.Id))
             {
-                continue;
+                ids.Add(layout.Id);
             }
-
-            if (!MatchesHuntCofferFilter(layout.ModelId)
-                || IsLayoutCofferOpened(layout.Id)
-                || stuckSkippedNodeIds.Contains(layout.Id))
-            {
-                continue;
-            }
-
-            if ((hasAuthoredPositions || hasCrowdsourced)
-                && !IsHuntPadAllowed(
-                    layout,
-                    authored,
-                    liveSpots,
-                    maxLevel,
-                    hasAuthoredPositions,
-                    hasCrowdsourced))
-            {
-                continue;
-            }
-
-            ids.Add(layout.Id);
         }
 
         return ids;
@@ -1433,7 +938,7 @@ public class TreasureHunterService
             return StepDistance;
         }
 
-        IGameObject? present = FindTreasureForLayout(layout.Position, nodeId);
+        IGameObject? present = FindCoffer(nodeId);
         Vector3 destination = present?.Position ?? layout.Position;
         return player.Position.Distance2D(destination);
     }
@@ -1452,7 +957,7 @@ public class TreasureHunterService
         }
 
         HuntPathfinderStep? step = GetCurrentStep();
-        if (step is { Type: HuntPathfinderStepType.ReturnToBaseCamp or HuntPathfinderStepType.TeleportToAethernet })
+        if (step is { Type: HuntPathfinderStepType.ReturnToBaseCamp })
         {
             return false;
         }
@@ -1461,7 +966,8 @@ public class TreasureHunterService
         bool dueForRefresh = !pendingStartSight
                              && steps.Count > 0
                              && StepIndex < steps.Count
-                             && locationsSinceLastSight >= config.TreasureSightEveryNLocations;
+                             // Count empty and unreachable spots too, or the next Treasure Sight never comes.
+                             && checkedNodeIds.Count - checkedAtLastSight >= config.TreasureSightEveryNLocations;
 
         if (!dueForStart && !dueForRefresh)
         {
@@ -1473,8 +979,6 @@ public class TreasureHunterService
             return false;
         }
 
-        // Sight is due: stop pathing and get on foot before starting the chain.
-        // Returning false here used to fall through to MaybeMount — dismount + remount every tick.
         if (DismountAssist.TryDismount(conditions))
         {
             SoftStopMovement();
@@ -1485,7 +989,7 @@ public class TreasureHunterService
         pendingStartSight = false;
         waitingForSightCounts = true;
         sightCastUtc = DateTime.UtcNow;
-        locationsSinceLastSight = 0;
+        checkedAtLastSight = checkedNodeIds.Count;
 
         log.Debug(
             "Treasure hunt: casting Treasure Sight ({Reason})",
@@ -1538,7 +1042,7 @@ public class TreasureHunterService
             return true;
         }
 
-        int trimmed = TrimNearbyEmptyNodesAfterSight();
+        int trimmed = TrimNearbyEmptyPads(confirmNow: true);
         log.Debug(
             "Treasure Sight refresh: {Bronze} bronze / {Silver} silver remaining; trimmed {Trimmed} nearby empty location(s)",
             tracker.BronzeChests,
@@ -1553,9 +1057,10 @@ public class TreasureHunterService
         return true;
     }
 
-    private int TrimNearbyEmptyNodesAfterSight()
+    private int TrimNearbyEmptyPads(bool confirmNow)
     {
         int trimmed = 0;
+        DateTime now = DateTime.UtcNow;
         foreach (uint nodeId in GetValidNodesForNextPlan().ToList())
         {
             if (!TryGetLayout(nodeId, out TreasureLayoutDatum spot))
@@ -1563,13 +1068,23 @@ public class TreasureHunterService
                 continue;
             }
 
-            if (FindTreasureForLayout(spot.Position, nodeId) != null
+            if (FindCoffer(nodeId) != null
                 || player.Position.Distance2D(spot.Position) > config.EmptyPadTrustDistance
                 || !IsSameFloor(spot.Position))
             {
+                padEmptySince.Remove(nodeId);
                 continue;
             }
 
+            // A coffer that has not streamed in yet looks empty for a moment.
+            if (!confirmNow
+                && (!padEmptySince.TryGetValue(nodeId, out DateTime since) || now - since < HuntDistances.EmptyPadConfirmDelay))
+            {
+                padEmptySince.TryAdd(nodeId, now);
+                continue;
+            }
+
+            padEmptySince.Remove(nodeId);
             checkedNodeIds.Add(nodeId);
             trimmed++;
         }
@@ -1644,8 +1159,6 @@ public class TreasureHunterService
         {
             HuntPathfinderStepType.WalkToNode => HandleWalkToNode(step),
             HuntPathfinderStepType.ReturnToBaseCamp => HandleReturnToBaseCamp(),
-            HuntPathfinderStepType.WalkToAethernet => HandleWalkToAethernet(step),
-            HuntPathfinderStepType.TeleportToAethernet => HandleTeleportToAethernet(step),
             var _ => true
         };
     }
@@ -1654,7 +1167,7 @@ public class TreasureHunterService
     {
         if (!Running)
         {
-            vnav.Stop();
+            travelLeg.Cancel();
             return true;
         }
 
@@ -1665,7 +1178,6 @@ public class TreasureHunterService
                 step.NodeId);
             checkedNodeIds.Add(step.NodeId);
             LastCheckedNodeId = step.NodeId;
-            ResetStuckWatch();
             FinishCurrentPad();
             return false;
         }
@@ -1678,39 +1190,9 @@ public class TreasureHunterService
             walkLiveBindNodeId = step.NodeId;
         }
 
-        if (TryCompleteOpenedLayoutCoffer(layoutDestination, step.NodeId))
+        if (TryCompleteOpenedLayoutCoffer(step.NodeId))
         {
             return true;
-        }
-
-        EnsureWalkVias(step);
-
-        SkipPassedWalkVias(layoutDestination);
-        if (walkViaIndex < walkVias.Count)
-        {
-            Vector3 via = walkVias[walkViaIndex];
-            float viaDist = player.Position.Distance2D(via);
-            StepDistance = viaDist;
-
-            const float viaArrival = 2.5f;
-            if (viaDist > viaArrival)
-            {
-                if (TrySkipStuckVia(step.NodeId, viaDist))
-                {
-                    return false;
-                }
-
-                TryNavigateToward(
-                    via,
-                    viaArrival,
-                    OpenTreasureCofferChain.PathArrivalRange);
-                return false;
-            }
-
-            walkViaIndex++;
-            ResetViaStuckWatch();
-            vnav.Stop();
-            return false;
         }
 
         if (activeChain != null)
@@ -1724,27 +1206,19 @@ public class TreasureHunterService
                           && (activeChain.Result?.IsSuccess ?? false);
             activeChain = null;
 
-            IGameObject? afterOpen = FindTreasureForLayout(layoutDestination, step.NodeId);
+            IGameObject? afterOpen = FindCoffer(step.NodeId);
             if (openOk
                 || (afterOpen != null && OpenTreasureCofferChain.IsOpenedOrLooted(afterOpen)))
             {
-                vnav.Stop();
-                ResetStuckWatch();
+                travelLeg.Cancel();
                 return true;
             }
 
-            log.Warning(
-                "Treasure hunt: could not open coffer {NodeId} — skipping and recalculating",
-                step.NodeId);
-            checkedNodeIds.Add(step.NodeId);
-            stuckSkippedNodeIds.Add(step.NodeId);
-            LastCheckedNodeId = step.NodeId;
-            ResetStuckWatch();
-            FinishCurrentPad();
+            SkipPad(step.NodeId, "could not open the coffer", stuck: true);
             return false;
         }
 
-        IGameObject? present = FindTreasureForLayout(layoutDestination, step.NodeId);
+        IGameObject? present = FindCoffer(step.NodeId);
         if (present != null && !OpenTreasureCofferChain.IsOpenedOrLooted(present))
         {
             walkLiveBindPosition = present.Position;
@@ -1779,139 +1253,117 @@ public class TreasureHunterService
                 checkedNodeIds.Add(step.NodeId);
                 LastCheckedNodeId = step.NodeId;
                 ClearEmptyPadCandidate();
-                ResetStuckWatch();
                 FinishCurrentPad();
                 return false;
             }
-
-            if (TrySkipEmptyAfterStuckNudge(step, layoutDestination, dist2d))
-            {
-                return false;
-            }
-
-            if (HasUnopenedLiveHuntCofferNearPlayer(HuntDistances.NearbyLiveDivertRange))
-            {
-                IGameObject? loose = FindUnopenedTreasureNear(
-                    layoutDestination,
-                    HuntDistances.LayoutProximityRadius);
-                if (loose != null)
-                {
-                    present = loose;
-                    walkLiveBindPosition = loose.Position;
-                    destination = loose.Position;
-                    dist2d = player.Position.Distance2D(destination);
-                    StepDistance = dist2d;
-                }
-                else
-                {
-                    TryNavigateToward(
-                        destination,
-                        OpenTreasureCofferChain.PreferredOpenDistance,
-                        OpenTreasureCofferChain.PathArrivalRange);
-                    TryRecoverFromStuckWalk(step, StepDistance);
-                    return false;
-                }
-            }
-
-            if (present == null)
-            {
-                TryNavigateToward(
-                    destination,
-                    OpenTreasureCofferChain.PreferredOpenDistance,
-                    OpenTreasureCofferChain.PathArrivalRange);
-                TryRecoverFromStuckWalk(step, StepDistance);
-                return false;
-            }
         }
-        else if (present == null)
-        {
-            if (TrySkipEmptyAfterStuckNudge(step, layoutDestination, dist2d))
-            {
-                return false;
-            }
 
-            TryNavigateToward(
-                destination,
-                OpenTreasureCofferChain.PreferredOpenDistance,
-                OpenTreasureCofferChain.PathArrivalRange);
-            TryRecoverFromStuckWalk(step, StepDistance);
-            return false;
+        if (present == null)
+        {
+            return TravelToEmptyLookingPad(step, destination);
         }
 
         ClearEmptyPadCandidate();
 
         if (OpenTreasureCofferChain.IsOpenedOrLooted(present))
         {
-            vnav.Stop();
-            ResetStuckWatch();
+            travelLeg.Cancel();
             return true;
         }
 
-        if (!TryNavigateToward(
-                destination,
-                OpenTreasureCofferChain.PreferredOpenDistance,
-                OpenTreasureCofferChain.PathArrivalRange,
-                skipIfOffMesh: false))
+        if (!TryNavigateToward(present.Position, present.BaseId))
         {
             return false;
         }
 
-        if (TryRecoverFromStuckWalk(step, StepDistance))
+        bool reached = travelLeg.Reached(player.Position, present.Position, OpenTreasureCofferChain.PreferredOpenDistance);
+        if (travelLeg.Failed && !reached)
+        {
+            SkipUnreachable(step.NodeId, "MappingTheRealm could not reach the coffer");
+            return false;
+        }
+
+        if (!reached)
         {
             return false;
         }
 
-        if (StepDistance > CofferOpenAttemptRadius)
-        {
-            return false;
-        }
-
-        // Match the open chain: mesh often parks just outside 2y. After a stuck nudge, or once
-        // parked still near the chest, collision can leave you 3–5y out — still interactable.
-        bool widenOpen = IsStalledNearCoffer(dist2d) || padStuckWatch.NudgeIssued;
-        float openSlack = widenOpen
-            ? StuckOpenSlack
-            : OpenTreasureCofferChain.OpenAttemptSlack;
-        float maxOpenDistance = OpenTreasureCofferChain.PreferredOpenDistance + openSlack;
-        if (dist2d > maxOpenDistance
-            || !IsSameFloor(destination))
-        {
-            return false;
-        }
-
-        if (vnav.IsRunning() || vnav.IsPathfinding())
-        {
-            vnav.Stop();
-            return false;
-        }
-
-        ResetStuckWatch();
-        bool keepNinja = StillThreatenedForRemount();
+        bool keepNinja = hide.StillThreatened();
         if (!keepNinja)
         {
-            ClearNinjaHideRequirement();
+            hide.Clear();
         }
 
         ninjaHide.EndStealthForInteract(keepNinja);
         activeChain = chainManager.Manage(
             chains.Create($"TreasureHunt::Open({step.NodeId})")
-                .Then<OpenTreasureCofferChain, TreasureOpenTarget>(
-                    new TreasureOpenTarget(present.Position, MaxInteractDistance: maxOpenDistance))
+                .Then<OpenTreasureCofferChain, TreasureOpenTarget>(present.Position)
         );
 
         return false;
     }
 
-    private bool TryCompleteOpenedLayoutCoffer(Vector3 layoutDestination, uint nodeId)
+    private bool TravelToEmptyLookingPad(HuntPathfinderStep step, Vector3 destination)
     {
-        IGameObject? present = FindTreasureForLayout(layoutDestination, nodeId);
-        if (present == null || !OpenTreasureCofferChain.IsOpenedOrLooted(present))
+        LogCofferWait(step.NodeId, $"no live coffer found at the pad yet ({StepDistance:F1}y away)");
+        if (!TryNavigateToward(destination))
+        {
+            return false;
+        }
+
+        if (travelLeg.Failed)
+        {
+            SkipUnreachable(step.NodeId, "MappingTheRealm could not reach the spot");
+        }
+        else if (travelLeg.Arrived)
+        {
+            SkipPad(step.NodeId, "reached the spot and no coffer loaded", stuck: false);
+        }
+
+        return false;
+    }
+
+    private void SkipUnreachable(uint nodeId, string reason)
+    {
+        // Against a wall every trip fails at once, and the hunt skipped coffer after coffer.
+        bool stuckInPlace = lastFailedTripFrom is { } from
+                            && from.Distance2D(player.Position) <= 2f
+                            && !zones.GetZone().IsInBasecamp();
+        lastFailedTripFrom = stuckInPlace ? null : player.Position;
+        if (!stuckInPlace)
+        {
+            SkipPad(nodeId, reason, stuck: true);
+            return;
+        }
+
+        log.Info("Treasure hunt: stuck in place, returning to camp before trying coffer {NodeId} again", nodeId);
+        travelLeg.Cancel(retryObject: true);
+        steps.Insert(StepIndex, HuntPathfinderStep.ReturnToBaseCamp());
+    }
+
+    private void SkipPad(uint nodeId, string reason, bool stuck)
+    {
+        log.Info("Treasure hunt: skipping coffer {NodeId}: {Reason}", nodeId, reason);
+        checkedNodeIds.Add(nodeId);
+        if (stuck)
+        {
+            stuckSkippedNodeIds.Add(nodeId);
+        }
+
+        LastCheckedNodeId = nodeId;
+        ClearEmptyPadCandidate();
+        travelLeg.Cancel();
+        FinishCurrentPad();
+    }
+
+    private bool TryCompleteOpenedLayoutCoffer(uint nodeId)
+    {
+        if (!IsLayoutCofferOpened(nodeId))
         {
             return false;
         }
 
         vnav.Stop();
-        ResetStuckWatch();
         return true;
     }
 
@@ -1925,21 +1377,11 @@ public class TreasureHunterService
         }
 
         IZone zone = zones.GetZone();
-        CampReturnSession.TickResult result = campReturn.Tick(
-            zone,
-            player.Position,
-            blockedFromReturn: conditions[ConditionFlag.InCombat],
-            zones,
-            conditions,
-            gui,
-            pathfinder,
-            vnav,
-            chainManager,
-            chains,
+        CampReturnSession.TickResult result = campReturn.Tick(blockedFromReturn: conditions[ConditionFlag.InCombat],
             waitForPathfindIdleOnArrive: true,
             onCombatWalk: () =>
             {
-                SprintAssist.MaybeCast(movementConfig.SprintOnAetheryteApproach, zone.IsInBasecamp());
+                SprintAssist.MaybeCast(mtr.GetMovement().UseSprint, zone.IsInBasecamp());
                 log.Debug("Treasure hunt: in combat after last coffer — walking toward camp until Return is usable");
             });
 
@@ -1958,237 +1400,24 @@ public class TreasureHunterService
         return result == CampReturnSession.TickResult.Arrived;
     }
 
-    private bool HandleWalkToAethernet(HuntPathfinderStep step)
-    {
-        if (!Running)
-        {
-            vnav.Stop();
-            return true;
-        }
-
-        AethernetData aethernet = ResolveAethernet(step.Aethernet);
-        Vector3 crystal = aethernet.Position;
-        Vector3 destination = aethernet.GetCampStandOffPosition(player.Position);
-        StepDistance = player.Position.Distance2D(crystal);
-
-        if (zones.GetZone().IsWithinLifestreamRange(player.Position)
-            || player.Position.Distance2D(destination) <= AethernetNavigation.PathfindArrivalRadius + AethernetNavigation.PathfindArrivalSlack)
-        {
-            vnav.Stop();
-            return true;
-        }
-
-        float arrival = AethernetNavigation.PathfindArrivalRadius;
-        if (!TryNavigateToward(destination, arrival + 0.35f, arrival, skipIfOffMesh: false))
-        {
-            return false;
-        }
-
-        // Nothing else gives up on an aetheryte it cannot walk to.
-        if (padStuckWatch.Tick(-1 - (long)step.Aethernet, StepDistance, vnav.IsPathfinding()) == WalkStuckWatch.Action.GiveUp)
-        {
-            log.Warning("Treasure hunt: could not reach aethernet {Id} — skipping it", (uint)step.Aethernet);
-            vnav.Stop();
-            return true;
-        }
-
-        return false;
-    }
-
-    private bool HandleTeleportToAethernet(HuntPathfinderStep step)
-    {
-        StepDistance = 0f;
-
-        if (activeChain != null)
-        {
-            if (!activeChain.IsCompleted)
-            {
-                return false;
-            }
-
-            bool teleported = activeChain.IsCompletedSuccessfully
-                              && (activeChain.Result?.IsSuccess ?? false);
-            activeChain = null;
-            if (!teleported && ++hopFailures < MaxHopFailures)
-            {
-                return false;
-            }
-
-            if (!teleported)
-            {
-                log.Warning("Treasure hunt: aethernet teleport failed {Count} times — walking instead", MaxHopFailures);
-            }
-
-            hopFailures = 0;
-            return true;
-        }
-
-        uint placeNameId = (uint)step.Aethernet;
-        if (!zones.GetZone().IsUsableAethernetDestination(placeNameId))
-        {
-            log.Warning("Treasure hunt: skipping locked aethernet {Id}", placeNameId);
-            return true;
-        }
-
-        activeChain = chainManager.Manage(
-            chains.Create($"TreasureHunt::Teleport({placeNameId})")
-                .Then<AethernetTeleportChain, uint>(placeNameId)
-        );
-
-        return false;
-    }
-
-    private void MaybeMount(Vector3 destination)
-    {
-        if (waitingForSightCounts)
-        {
-            return;
-        }
-
-        if (ninjaHideRequired)
-        {
-            return;
-        }
-
-        // Mounted threat range is wider — remounting while still near packs re-triggers Hide → dismount loop.
-        if (config.UseNinjaHideOnDangerousRoutes && StillThreatenedForRemount())
-        {
-            return;
-        }
-
-        if (ninjaHide.IsStealthed
-            && !ninjaHide.TryEndStealthForTravel(StillThreatenedForRemount))
-        {
-            return;
-        }
-
-        // Stay on foot for the last stretch to a coffer / open.
-        if (player.Position.Distance2D(destination) <= OpenTreasureCofferChain.OffMeshFinishRange)
-        {
-            return;
-        }
-
-        MountWait.TryCastIfNeeded(
-            conditions,
-            objects,
-            destination,
-            movementConfig.ShouldAutoMount,
-            movementConfig.PreferredMountId,
-            inBaseCamp: false);
-    }
-
-    private bool TryNavigateToward(
-        Vector3 destination,
-        float startPathBeyond,
-        float arrivalRadius,
-        bool skipIfOffMesh = true)
+    private bool TryNavigateToward(Vector3 destination, uint? baseId = null)
     {
         if (!ApplyNinjaHideGate())
         {
+            travelLeg.Cancel();
             return false;
         }
 
-        if (DateTime.UtcNow < holdNavigateUntilUtc)
+        bool stayOnFoot = hide.StayOnFoot();
+        travelLeg.Go(destination, HuntDistances.ArrivalRadius(baseId), stayOnFoot ? MovementOptions.OnFoot : null, baseId, returnFirst: !stayOnFoot);
+
+        // A fight breaks the route; retry it instead of skipping the coffer.
+        if (travelLeg.Failed && conditions[ConditionFlag.InCombat])
         {
-            return true;
+            travelLeg.Cancel(retryObject: true);
+            return false;
         }
 
-        if (!TreasurePathing.TryResolvePathable(
-                destination,
-                player.Position.Y,
-                vnav,
-                skipIfOffMesh,
-                out Vector3 pathTarget))
-        {
-            if (vnav.IsRunning() || vnav.IsPathfinding())
-            {
-                vnav.Stop();
-            }
-
-            log.Debug(
-                "Treasure hunt: no navmesh near {Pos} — holding path until stuck recovery",
-                destination);
-            ClearNavigateIssue();
-            ClearNavigateClosingLatch();
-            MaybeMount(destination);
-            return true;
-        }
-
-        // Navmesh snap can land several yalms from the layout point — finish the walk-in mounted when auto-mount is on.
-        // Do not re-snap here: TryResolvePathable would return the same short landing forever.
-        const float SnapArrivalSlack = 2f;
-        bool snapOffset = destination.Distance2D(pathTarget) > SnapArrivalSlack;
-
-        if (navigateClosingForDestination is not { } closingFor
-            || closingFor.Distance2D(destination) > SnapArrivalSlack)
-        {
-            navigateClosingOnDestination = false;
-            navigateClosingForDestination = destination;
-        }
-
-        Vector3 moveTarget = pathTarget;
-        if (snapOffset)
-        {
-            bool nearSnap = player.Position.Distance2D(pathTarget) <= startPathBeyond + arrivalRadius;
-            if (navigateClosingOnDestination || nearSnap)
-            {
-                // One-way: once we leave the mesh point for the real coffer/pad, stay on it.
-                // Falling back to the snap tug-of-wars when the live object sits off-mesh.
-                navigateClosingOnDestination = true;
-                moveTarget = destination with { Y = player.Position.Y };
-            }
-        }
-
-        float moveArrival = MathF.Max(arrivalRadius, startPathBeyond);
-
-        // Same stand-off slack as aetheryte approach: without it, vnav completes at ~moveArrival
-        // while needPath still wants < startPathBeyond, and we re-queue forever (~2.05y spam).
-        const float ArrivalSlack = 0.5f;
-
-        Vector3 arrivalPoint = snapOffset && navigateClosingOnDestination ? destination : moveTarget;
-        float distToArrival = player.Position.Distance2D(arrivalPoint);
-        bool needPath = !IsSameFloor(destination)
-                        || distToArrival > startPathBeyond + ArrivalSlack;
-
-        const float RepathDrift = 1.5f;
-        bool drifted = lastNavigateTarget is not { } last
-                       || last.Distance2D(moveTarget) > RepathDrift;
-
-        if (needPath
-            && !drifted
-            && player.Position.Distance2D(moveTarget) <= moveArrival + ArrivalSlack)
-        {
-            needPath = false;
-        }
-
-        // Same dest: do not re-issue until the cooldown elapses. The old "grace only
-        // before first follow" check re-queued every tick once vnav had moved and then
-        // stopped against chest / prop collision (1805 loop).
-        bool sameDestCooling = !drifted
-                               && lastNavigateTarget is not null
-                               && DateTime.UtcNow - lastNavigateIssuedUtc < SameDestRepathCooldown;
-
-        if (needPath
-            && !sameDestCooling
-            && (drifted || (!vnav.IsRunning() && !vnav.IsPathfinding())))
-        {
-            lastNavigateTarget = moveTarget;
-            lastNavigateIssuedUtc = DateTime.UtcNow;
-
-            // Straight line keeps vnav running into unlinked ledges so StuckJumpAssist can jump (SH 1842).
-            if (!drifted
-                && IsSameFloor(destination)
-                && player.Position.Distance2D(destination) <= OpenTreasureCofferChain.OffMeshFinishRange)
-            {
-                vnav.FollowPath([player.Position, TreasurePathing.PathablePosition(destination, player.Position.Y)], false);
-            }
-            else
-            {
-                vnav.PathfindAndMoveCloseTo(moveTarget, false, moveArrival);
-            }
-        }
-
-        MaybeMount(moveTarget);
         return true;
     }
 
@@ -2196,50 +1425,6 @@ public class TreasureHunterService
         HuntDistances.IsSameFloor(player.Position, destination);
 
     private bool ApplyNinjaHideGate()
-    {
-        if (!config.UseNinjaHideOnDangerousRoutes)
-        {
-            ClearNinjaHideRequirement();
-            return true;
-        }
-
-        UpdateNinjaHideRequired();
-
-        if (!ninjaHideRequired)
-        {
-            ninjaHide.RestorePreviousGearsetIfNeeded();
-            return true;
-        }
-
-        if (conditions[ConditionFlag.InCombat])
-        {
-            return true;
-        }
-
-        if (ninjaHide.EnsureReady(config.NinjaGearsetNumber))
-        {
-            if (config.UseOccultSprintWhileHidden)
-            {
-                ninjaHide.TryOccultSprintWhileHidden();
-            }
-
-            return true;
-        }
-
-        if (!ninjaHide.CanBecomeNinja(config.NinjaGearsetNumber))
-        {
-            log.Warning(
-                "Ninja Hide is on but the gearset is not a Ninja set and you are not on Ninja — skipping Hide for this threat");
-            ClearNinjaHideRequirement();
-            return true;
-        }
-
-        vnav.Stop();
-        pathfinder.Stop();
-        return false;
-    }
-
-    private void UpdateNinjaHideRequired()
     {
         float enter = config.KnowledgeThreatEnterDistance;
         float exit = config.KnowledgeThreatExitDistance;
@@ -2251,42 +1436,30 @@ public class TreasureHunterService
             exit = Math.Max(exit, enter + 10f);
         }
 
-        ninjaHideRequired = ninjaHideRouteGate.UpdateRequired(
-            objects,
-            player.Position,
-            ninjaHideRequired,
-            ninjaHide.IsMounted,
-            config.KnowledgeHideOffset,
-            enter,
-            exit);
-    }
-
-    private bool StillThreatenedForRemount() =>
-        ninjaHideRouteGate.ShouldKeepStealthForThreats(
-            objects,
-            player.Position,
-            config.KnowledgeHideOffset,
-            config.KnowledgeThreatExitDistance);
-
-    private void MaintainNinjaHideDuringInteract()
-    {
-        if (!config.UseNinjaHideOnDangerousRoutes || !ninjaHideRequired)
+        if (hide.Apply(enter, exit))
         {
-            return;
+            return true;
         }
 
-        if (conditions[ConditionFlag.InCombat])
-        {
-            return;
-        }
-
-        _ = ninjaHide.EnsureReady(config.NinjaGearsetNumber);
+        LogWaitingForHide();
+        return false;
     }
 
-    private void ClearNinjaHideRequirement()
+    private void LogWaitingForHide()
     {
-        ninjaHideRequired = false;
-        ninjaHideRouteGate.Reset();
+        if (GetCurrentStep() is { } waiting)
+        {
+            LogCofferWait(waiting.NodeId, "waiting for Ninja Hide");
+        }
+    }
+
+    private void LogCofferWait(uint nodeId, string reason)
+    {
+        if (!vnav.IsRunning() && !vnav.IsPathfinding() && !travelLeg.IsRunning
+            && EzThrottler.Throttle("TreasureHunt::CofferWait", 3000))
+        {
+            log.Debug("Treasure hunt: holding at coffer {NodeId}: {Reason}", nodeId, reason);
+        }
     }
 
     private bool IsStillApproachingOutsideTrust(float dist2d) =>
@@ -2339,19 +1512,6 @@ public class TreasureHunterService
         walkLiveBindPosition = null;
     }
 
-    private void ClearNavigateClosingLatch()
-    {
-        navigateClosingOnDestination = false;
-        navigateClosingForDestination = null;
-    }
-
-    private void ClearNavigateIssue()
-    {
-        lastNavigateTarget = null;
-        lastNavigateIssuedUtc = DateTime.MinValue;
-        holdNavigateUntilUtc = DateTime.MinValue;
-    }
-
     private void RefreshTickTreasures()
     {
         tickTreasures.Clear();
@@ -2364,62 +1524,9 @@ public class TreasureHunterService
         }
     }
 
-    private IGameObject? FindTreasureNear(Vector3 layoutDestination, float radius) =>
-        GameObjectNearest.Find2D(tickTreasures, layoutDestination, radius);
-
-    private IGameObject? FindUnopenedTreasureNear(Vector3 layoutDestination, float radius) =>
-        GameObjectNearest.Find2D(
-            tickTreasures,
-            layoutDestination,
-            radius,
-            static o => !OpenTreasureCofferChain.IsOpenedOrLooted(o));
-
-    private IGameObject? FindTreasureForLayout(Vector3 layoutDestination, uint nodeId)
-    {
-        IGameObject? close = FindUnopenedTreasureNear(layoutDestination, HuntDistances.LayoutProximityRadius)
-                             ?? FindTreasureNear(layoutDestination, HuntDistances.LayoutProximityRadius);
-        if (close != null && LiveCofferBelongsToLayout(close, nodeId, layoutDestination))
-        {
-            return close;
-        }
-
-        IGameObject? drifted = FindUnopenedTreasureNear(layoutDestination, HuntDistances.MatchRadius)
-                               ?? FindTreasureNear(layoutDestination, HuntDistances.MatchRadius);
-        if (drifted == null || !LiveCofferBelongsToLayout(drifted, nodeId, layoutDestination))
-        {
-            return null;
-        }
-
-        return drifted;
-    }
-
-    private bool LiveCofferBelongsToLayout(IGameObject live, uint nodeId, Vector3 layoutDestination)
-    {
-        float toThisPad = layoutDestination.Distance2D(live.Position);
-        if (toThisPad <= HuntDistances.LayoutProximityRadius)
-        {
-            return true;
-        }
-
-        TreasureLayoutDatum nearest = default;
-        float nearestDist = float.MaxValue;
-        foreach (TreasureLayoutDatum layout in layoutTreasure)
-        {
-            float d = layout.Position.Distance2D(live.Position);
-            if (d < nearestDist)
-            {
-                nearestDist = d;
-                nearest = layout;
-            }
-        }
-
-        if (nearest.Id != 0)
-        {
-            return nearest.Id == nodeId;
-        }
-
-        return false;
-    }
+    // Unopened first: an opened coffer still lying there would make the hunt skip the new one.
+    private IGameObject? FindCoffer(uint nodeId) =>
+        tickTreasures.Where(o => o.BaseId == nodeId).MinBy(OpenTreasureCofferChain.IsOpenedOrLooted);
 
     private bool IsUnsafeTreasureWindow()
     {
@@ -2443,63 +1550,13 @@ public class TreasureHunterService
 
     private List<uint> GetValidNodes(int maxLevel)
     {
-        IZone zone = zones.GetZone();
-        List<TreasureData> treasureData = zone.GetTreasureData();
-        IReadOnlyList<CrowdsourcedCofferCandidate> liveSpots = cofferLocations.GetAcceptedForCurrentZone();
-        bool hasAuthoredPositions = treasureData.Exists(d => d.Position.HasValue);
-        bool hasCrowdsourced = liveSpots.Count > 0;
-
-        if (hasAuthoredPositions || hasCrowdsourced)
-        {
-            return layoutTreasure
-                .Where(t => MatchesHuntCofferFilter(t.ModelId))
-                .Where(t => !TreasureHuntPathOverrides.IsUnreachable(zone.ZoneId, t.Id))
-                .Where(t => IsHuntPadAllowed(t, treasureData, liveSpots, maxLevel, hasAuthoredPositions, hasCrowdsourced))
-                .Select(t => t.Id)
-                .ToList();
-        }
-
-        return treasureData
-            .Where(node => node.Level <= maxLevel)
-            .Select(node => (uint)node.Id)
-            .Where(id => !TreasureHuntPathOverrides.IsUnreachable(zone.ZoneId, id))
-            .Where(id =>
-            {
-                return TryGetLayout(id, out TreasureLayoutDatum layout)
-                       && MatchesHuntCofferFilter(layout.ModelId);
-            })
+        ZoneId zone = zones.GetZone().ZoneId;
+        return layoutTreasure
+            .Where(t => t.Level <= maxLevel
+                        && MatchesHuntCofferFilter(t.ModelId)
+                        && !TreasureHuntPathOverrides.IsUnreachable(zone, t.Id))
+            .Select(t => t.Id)
             .ToList();
-    }
-
-    private static bool IsHuntPadAllowed(
-        TreasureLayoutDatum layout,
-        List<TreasureData> treasureData,
-        IReadOnlyList<CrowdsourcedCofferCandidate> liveSpots,
-        int maxLevel,
-        bool hasAuthoredPositions,
-        bool hasCrowdsourced)
-    {
-        if (hasAuthoredPositions || hasCrowdsourced)
-        {
-            bool onAuthored = hasAuthoredPositions
-                              && treasureData.Any(d => d.Matches(layout.Id, layout.Position));
-            bool onCrowd = hasCrowdsourced
-                           && liveSpots.Any(c =>
-                               !TreasurePathing.IsUnloadAltitude(c.Position)
-                               && Vector3.DistanceSquared(c.Position, layout.Position)
-                               <= CofferLocationSyncService.MatchRadiusSq);
-            if (!onAuthored && !onCrowd)
-            {
-                return false;
-            }
-        }
-
-        if (!TreasureData.TryResolveLevel(layout.Id, layout.Position, treasureData, out int padLevel))
-        {
-            return maxLevel >= 50;
-        }
-
-        return padLevel <= maxLevel;
     }
 
     private bool MatchesHuntCofferFilter(uint sgbId) =>
@@ -2527,121 +1584,25 @@ public class TreasureHunterService
             .ToList();
     }
 
-    private bool IsLayoutCofferOpened(uint nodeId)
-    {
-        if (!TryGetLayout(nodeId, out TreasureLayoutDatum layout))
-        {
-            return false;
-        }
-
-        IGameObject? present = FindTreasureForLayout(layout.Position, nodeId);
-        return present != null && OpenTreasureCofferChain.IsOpenedOrLooted(present);
-    }
+    private bool IsLayoutCofferOpened(uint nodeId) =>
+        FindCoffer(nodeId) is { } present && OpenTreasureCofferChain.IsOpenedOrLooted(present);
 
     private TreasureHuntPathfinder? CreatePathPlanner()
     {
-        cofferLocations.EnsureFreshForHunt();
-
+        IZone zone = zones.GetZone();
         layoutTreasure.Clear();
-        layoutById.Clear();
-
-        unsafe
-        {
-            LayoutManager* layout = LayoutWorld.Instance()->ActiveLayout;
-            if (layout == null)
-            {
-                log.Warning("No active layout for treasure hunt");
-                return null;
-            }
-
-            if (!layout->InstancesByType.TryGetValue(InstanceType.Treasure, out Pointer<StdMap<ulong, Pointer<ILayoutInstance>>> mapPtr, false))
-            {
-                log.Warning("No active treasure layout instances");
-                return null;
-            }
-
-            List<TreasureData> treasureData = zones.GetZone().GetTreasureData();
-            bool hasPositionData = treasureData.Exists(d => d.Position.HasValue);
-            IReadOnlyList<CrowdsourcedCofferCandidate> liveSpots = cofferLocations.GetAcceptedForCurrentZone();
-            bool hasCrowdsourced = liveSpots.Count > 0;
-
-            foreach(ILayoutInstance* instance in mapPtr.Value->Values)
-            {
-                Transform* transform = instance->GetTransformImpl();
-                Vector3 position = transform->Translation;
-                uint treasureRowId = Unsafe.Read<uint>((byte*)instance + 0x30);
-                uint sgbId = data.GetExcelSheet<TreasureSheet>().GetRow(treasureRowId).SGB.RowId;
-                if (!TreasureCoffer.IsBronzeOrSilverSgb(sgbId))
-                {
-                    continue;
-                }
-
-                TreasureData? authored = hasPositionData
-                    ? treasureData.FirstOrDefault(d => d.Matches(treasureRowId, position))
-                    : null;
-
-                if (TreasurePathing.IsUnloadAltitude(position))
-                {
-                    if (authored?.Position is not { } bakedUnload)
-                    {
-                        continue;
-                    }
-
-                    position = bakedUnload;
-                }
-                else if (position.Y <= -10f && !hasPositionData && !hasCrowdsourced)
-                {
-                    continue;
-                }
-
-                bool matchAuthored = authored != null;
-                bool matchCrowd = hasCrowdsourced
-                    && liveSpots.Any(c =>
-                        !TreasurePathing.IsUnloadAltitude(c.Position)
-                        && Vector3.DistanceSquared(c.Position, position) <= CofferLocationSyncService.MatchRadiusSq);
-
-                if ((hasPositionData || hasCrowdsourced) && !matchAuthored && !matchCrowd)
-                {
-                    continue;
-                }
-
-                if (authored?.Position is { } bakedPosition)
-                {
-                    position = bakedPosition;
-                }
-
-                layoutTreasure.Add(new(treasureRowId, position, sgbId));
-            }
-        }
-
-        int bakedAdded = CofferPadCatalog.MergeBaked(layoutTreasure, zones.GetZone().GetTreasureData());
-        if (bakedAdded > 0)
-        {
-            log.Debug("Treasure hunt: merged {Count} baked location(s) not in active layout", bakedAdded);
-        }
-
-        int corrected = CofferPadCatalog.ApplyCorrections(layoutTreasure, cofferLocations.GetAcceptedForCurrentZone());
-        if (corrected > 0)
-        {
-            log.Info("Treasure hunt: corrected {Count} baked location(s) from shared catalog", corrected);
-        }
-
-        int crowdAdded = CofferPadCatalog.MergeCrowdsourced(layoutTreasure, cofferLocations.GetAcceptedForCurrentZone());
-        if (crowdAdded > 0)
-        {
-            log.Info("Treasure hunt: merged {Count} shared location(s) not in active layout", crowdAdded);
-        }
-
+        layoutTreasure.AddRange(zone.GetTreasureData().Select(t => new TreasureLayoutDatum(
+            (uint)t.Id,
+            t.Position,
+            data.GetExcelSheet<TreasureSheet>().GetRow((uint)t.Id).SGB.RowId,
+            t.Level)));
+        RebuildLayoutIndex();
         if (layoutTreasure.Count == 0)
         {
             log.Warning("No treasure layout nodes found for hunt");
             return null;
         }
 
-        layoutTreasure.Sort((a, b) => a.Id.CompareTo(b.Id));
-        RebuildLayoutIndex();
-
-        IZone zone = zones.GetZone();
         TreasureHuntPathfinder planner = new(
             zone.ZoneId,
             plugin,
@@ -2769,24 +1730,6 @@ public class TreasureHunterService
         return best;
     }
 
-    private List<uint> FilterNearbyPrefixToAuthoredFrontier(
-        List<uint> nearbyPrefix,
-        IReadOnlyList<uint> validNodes,
-        string segmentId)
-    {
-        if (nearbyPrefix.Count == 0 || authoredNodeOrder.Count == 0)
-        {
-            return nearbyPrefix;
-        }
-
-        if (TryGetAuthoredFrontier(validNodes, segmentId) is not uint frontier)
-        {
-            return nearbyPrefix;
-        }
-
-        return nearbyPrefix.Where(id => id == frontier).ToList();
-    }
-
     private bool ShouldReturnAfterHunt()
     {
         if (!config.ReturnToBaseCampAfterHunt)
@@ -2826,105 +1769,6 @@ public class TreasureHunterService
 
         log.Debug("Treasure hunt: Return to camp queued ({Reason})", reason);
         return true;
-    }
-
-    private void EnsureWalkVias(HuntPathfinderStep step)
-    {
-        if (walkViaStepIndex == StepIndex)
-        {
-            return;
-        }
-
-        walkViaStepIndex = StepIndex;
-        walkViaIndex = 0;
-        walkVias.Clear();
-        walkOverrideViaCount = 0;
-        ResetViaStuckWatch();
-
-        ZoneId zoneId = zones.GetZone().ZoneId;
-
-        uint? previousNodeId = null;
-        for (int i = StepIndex - 1; i >= 0; i--)
-        {
-            HuntPathfinderStep prev = steps[i];
-            if (prev.Type != HuntPathfinderStepType.WalkToNode)
-            {
-                continue;
-            }
-
-            previousNodeId = prev.NodeId;
-            break;
-        }
-
-        previousNodeId ??= LastCheckedNodeId;
-
-        bool destOnOtherShelf = TryGetLayout(step.NodeId, out TreasureLayoutDatum destLayout)
-            && previousNodeId is uint prevForShelf
-            && TryGetLayout(prevForShelf, out TreasureLayoutDatum prevLayout)
-            && HuntDistances.IsSeparatedShelf(prevLayout.Position, destLayout.Position);
-
-        if (!destOnOtherShelf
-            && previousNodeId is uint prevId
-            && TreasureHuntPathOverrides.TryGetDeparture(zoneId, prevId, out IReadOnlyList<Vector3> departure))
-        {
-            walkVias.AddRange(departure);
-        }
-
-        if (TreasureHuntPathOverrides.TryGetApproach(zoneId, step.NodeId, out IReadOnlyList<Vector3> approach))
-        {
-            walkVias.AddRange(approach);
-        }
-
-        walkOverrideViaCount = walkVias.Count;
-
-        SkipPassedWalkVias(TryGetLayout(step.NodeId, out TreasureLayoutDatum skipLayout)
-            ? skipLayout.Position
-            : player.Position);
-
-        if (walkVias.Count > 0)
-        {
-            log.Debug(
-                "Treasure hunt: {Count} via(s) for node {NodeId} (index {Index})",
-                walkVias.Count,
-                step.NodeId,
-                walkViaIndex);
-        }
-    }
-
-    private void SkipPassedWalkVias(Vector3 destination)
-    {
-        while (walkViaIndex < walkVias.Count)
-        {
-            Vector3 via = walkVias[walkViaIndex];
-            if (player.Position.Distance2D(via) <= 3f)
-            {
-                walkViaIndex++;
-                ResetViaStuckWatch();
-                continue;
-            }
-
-            // Path-override vias (wind / edge) must not be skipped when the coffer is closer.
-            if (walkViaIndex < walkOverrideViaCount)
-            {
-                return;
-            }
-
-            if (HuntDistances.IsSameFloor(player.Position, destination)
-                && player.Position.Distance2D(destination) <= player.Position.Distance2D(via))
-            {
-                walkViaIndex = walkVias.Count;
-                ResetViaStuckWatch();
-                return;
-            }
-
-            return;
-        }
-    }
-
-    private AethernetData ResolveAethernet(HuntAethernet aethernet)
-    {
-        uint placeNameId = (uint)aethernet;
-        return zones.GetZone().GetAetherytes().First(a => a.Id == placeNameId);
     }
 
     private void CompleteHunt()
@@ -3000,22 +1844,16 @@ public class TreasureHunterService
         waitingForSightCounts = false;
         sessionStartSightArmed = false;
         sightCastUtc = DateTime.MinValue;
-        locationsSinceLastSight = 0;
-        ClearNinjaHideRequirement();
+        checkedAtLastSight = 0;
+        hide.Clear();
         pendingPreferStartNode = null;
         pendingRepathNearPlayer = false;
-        pendingSessionCampReturn = false;
         pendingEntryNodeId = null;
         authoredNodeSegments.Clear();
         authoredNodeOrder.Clear();
         ClearEmptyPadCandidate();
         ClearWalkLiveBind();
-        ClearNavigateClosingLatch();
         ninjaHide.RestorePreviousGearsetIfNeeded();
-        walkViaStepIndex = -1;
-        walkViaIndex = 0;
-        walkVias.Clear();
-        ResetViaStuckWatch();
 
         SoftStopMovement();
 
@@ -3039,6 +1877,7 @@ public class TreasureHunterService
         tickTreasures.Clear();
         pathPlanner = null;
         stuckSkippedNodeIds.Clear();
+        divertedFromNodeIds.Clear();
         pandoraAutoOpen.Release();
 
         if (wasStandalone || wasIllegalFiller || wasMobFarmer)

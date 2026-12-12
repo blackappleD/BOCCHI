@@ -36,6 +36,14 @@ public sealed class WalkStuckWatch
         escalationCount = 0;
     }
 
+    // After a new route you start far away again, so the old best distance must not count.
+    public void RestartProgress()
+    {
+        bestDistance = float.MaxValue;
+        startedUtc = DateTime.UtcNow;
+        nudgeIssued = false;
+    }
+
     public void CapEscalateAfter(TimeSpan maxRemaining)
     {
         if (!nudgeIssued || key == null || maxRemaining <= TimeSpan.Zero)

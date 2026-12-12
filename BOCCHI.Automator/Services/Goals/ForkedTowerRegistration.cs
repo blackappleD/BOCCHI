@@ -1,7 +1,6 @@
 using BOCCHI.Automator.Data;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.CriticalEncounters;
-using BOCCHI.Common.Data.OccultCrescent;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
 using BOCCHI.Treasure.Services;
@@ -17,13 +16,10 @@ public interface IForkedTowerRegistration
 {
     bool IsEnabled { get; }
 
-    /// <summary>The tower Illegal Mode should walk to and wait on, or null to keep farming.</summary>
     CriticalEncounter? FindRegistrable();
 
-    /// <summary>Whether this tower can still be entered from the pad in its current state.</summary>
     bool CanStillEnter(CriticalEncounter tower);
 
-    /// <summary>The player has been teleported into the tower, not just registered on the pad.</summary>
     bool IsInsideTower();
 }
 
@@ -112,8 +108,7 @@ public sealed class ForkedTowerRegistration(
         logger.Info("Forked Tower {Id} not registrable: {Reason} (live events: {Live})", zone.ForkedTowerEventId, reason, live);
     }
 
-    // Boss arenas sit 500+ yalms from the pad. The tower event id may already be current while
-    // registered on the pad, and can linger after a failed entry, so it is not enough on its own.
+    // The tower event stays set on the pad and after a failed entry, so the distance from the pad decides.
     private const float InsideTowerMinDistanceFromPad = 150f;
 
     public bool IsInsideTower()
@@ -134,7 +129,7 @@ public sealed class ForkedTowerRegistration(
     private bool MeetsKnowledgeRequirement()
     {
         int required = RequiredKnowledgeLevel(zones.GetZone());
-        // Unknown level is not treated as too low, so a missing read never blocks registration.
+        // An unreadable level doesn't count as too low, or registration is blocked.
         return required == 0
                || KnowledgeThreat.TryGetPlayerForayLevel(objects) is not { } level
                || level >= required;

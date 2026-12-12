@@ -1,107 +1,146 @@
 using BOCCHI.Common.Data.Zones;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Plugin;
+using Newtonsoft.Json;
 using Ocelot.Config;
 using Ocelot.Config.Fields;
 using Ocelot.Config.Renderers.Enum;
-using Ocelot.UI;
+using Ocelot.Services.Translation;
 
 namespace BOCCHI.Common.Config;
 
 public enum UILanguage
 {
-    English,
-    Japanese,
-    Korean,
-    ChineseSimplified
+    Automatic = 0,
+    English = 1,
+    Japanese = 2,
+    Korean = 3,
+    ChineseSimplified = 4,
+    ChineseTraditional = 5,
+    German = 6,
+    French = 7,
 }
 
 public static class UILanguageExtensions
 {
     extension(UILanguage language)
     {
-        public string TranslationCode() => language switch
+        public string TranslationCode(string dalamudLanguage) => language switch
         {
+            UILanguage.Automatic => FromDalamud(dalamudLanguage),
             UILanguage.Japanese => "jp",
             UILanguage.Korean => "ko",
             UILanguage.ChineseSimplified => "zh",
+            UILanguage.ChineseTraditional => "tw",
+            UILanguage.German => "de",
+            UILanguage.French => "fr",
             _ => "en"
         };
     }
+
+    public static string FromDalamud(string dalamudLanguage) => dalamudLanguage switch
+    {
+        "ja" => "jp",
+        "ko" or "zh" or "tw" or "de" or "fr" => dalamudLanguage,
+        _ => "en"
+    };
 }
 
-public class UILanguageDisplay : IEnumDisplay<UILanguage>
+public class UILanguageDisplay(ITranslator<UILanguageDisplay> translator) : IEnumDisplay<UILanguage>
 {
     public string Display(UILanguage value) => value switch
     {
+        UILanguage.Automatic => translator.T("config.ui.fields.language.options.automatic"),
         UILanguage.Japanese => "Japanese",
         UILanguage.Korean => "Korean",
         UILanguage.ChineseSimplified => "Chinese (Simplified)",
+        UILanguage.ChineseTraditional => "Chinese (Traditional)",
+        UILanguage.German => "German",
+        UILanguage.French => "French",
         _ => "English"
     };
 }
 
+public class UILanguageFilter(IDalamudPluginInterface plugin) : IEnumFilter<UILanguage>
+{
+    private readonly HashSet<UILanguage> shipped = Enum.GetValues<UILanguage>()
+        .Where(l => Directory.Exists(Path.Combine(plugin.AssemblyLocation.DirectoryName!, "Translations", l.TranslationCode(string.Empty))))
+        .ToHashSet();
+
+    public bool Filter(UILanguage value) =>
+        value is UILanguage.Automatic or UILanguage.English
+        || (shipped.Contains(value) && CanDraw(SampleText(value)));
+
+    private static string SampleText(UILanguage value) => value switch
+    {
+        UILanguage.Japanese => "日本語 設定 言語",
+        UILanguage.Korean => "한국어 설정 언어",
+        UILanguage.ChineseSimplified => "简体中文 设置 语言 自动",
+        UILanguage.ChineseTraditional => "繁體中文 說 這 們 裡",
+        UILanguage.French => "Français",
+        _ => string.Empty
+    };
+
+    private static unsafe bool CanDraw(string text)
+    {
+        ImFontPtr font = ImGui.GetFont();
+        foreach (char character in text)
+        {
+            if (character > 0x7F && font.FindGlyphNoFallback(character) == null)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
+
 [Serializable]
-[ConfigGroup("ux", GroupOrder = 30, Order = 0)]
+[ConfigGroup("ux", GroupOrder = 30, Heading = "plugin", Icon = FontAwesomeIcon.Desktop)]
 public class UIConfig : IAutoConfig
 {
-    [EnumSelectDisplay<UILanguage, UILanguageDisplay>(Order = 0, Section = "general")]
-    public UILanguage Language { get; set; } = UILanguage.English;
+    [EnumSelect<UILanguage, UILanguageDisplay, UILanguageFilter>(Order = 0, Section = "general")]
+    public UILanguage Language { get; set; } = UILanguage.Automatic;
 
     [Checkbox(Order = 1, Section = "general")]
     public bool OpenOnOccultCrescentEntry { get; set; } = false;
 
-    [Checkbox(Order = 2, Section = "general")]
-    public bool UseBocchiTheme
-    {
-        get => OcelotTheme.Enabled;
-        set => OcelotTheme.Enabled = value;
-    }
-
     [Checkbox(Order = 3, Section = "trackers")]
     public bool ShowExperienceTracker { get; set; } = true;
 
-    [Checkbox(Order = 4, Section = "trackers")]
-    public bool ShowExperienceTrackerGraph { get; set; } = false;
+    [JsonIgnore]
+    public bool ShowExperienceTrackerGraph => ShowTrackerGraphs;
 
     [Checkbox(Order = 5, Section = "trackers")]
     public bool ShowCurrencyTracker { get; set; } = true;
 
     [Checkbox(Order = 6, Section = "trackers")]
-    public bool ShowCurrencyTrackerGraph { get; set; } = false;
+    public bool ShowTrackerGraphs { get; set; } = false;
+
+    [JsonIgnore]
+    public bool ShowCurrencyTrackerGraph => ShowTrackerGraphs;
 
     [Checkbox(Order = 7, Section = "trackers")]
     public bool ShowActiveTreasureTracker { get; set; } = true;
 
-    [Checkbox(Order = 8, Section = "events")]
-    public bool ShowDemiatmaDrops { get; set; } = true;
+    [Checkbox(Order = 2, Section = "general")]
+    public bool ShowRewardIcons { get; set; } = true;
 
-    [Checkbox(Order = 9, Section = "events")]
-    public bool ShowNoteDrops { get; set; } = true;
+    [JsonIgnore]
+    public bool ShowDemiatmaDrops => ShowRewardIcons;
 
-    [Checkbox(Order = 10, Section = "events")]
-    public bool ShowSoulShardDrops { get; set; } = true;
+    [JsonIgnore]
+    public bool ShowNoteDrops => ShowRewardIcons;
 
-    [Checkbox(Order = 11, Section = "panels")]
-    public bool ShowWorldSection { get; set; } = true;
+    [JsonIgnore]
+    public bool ShowSoulShardDrops => ShowRewardIcons;
 
-    [Checkbox(Order = 12, Section = "panels")]
+    [Checkbox(Order = 2, Section = "general")]
     public bool ShowBuffSection { get; set; } = true;
 
-    [Checkbox(Order = 13, Section = "panels")]
-    public bool ShowAutomationSection { get; set; } = true;
-
-    [Checkbox(Order = 14, Section = "panels")]
-    public bool ShowCompletionistSection { get; set; } = true;
-
-    [Checkbox(Order = 15, Section = "panels")]
-    public bool ShowMobFarmerSection { get; set; } = true;
-
-    [Checkbox(Order = 16, Section = "panels")]
-    public bool ShowPotsTreasureSection { get; set; } = true;
-
-    [Checkbox(Order = 17, Section = "panels")]
-    public bool ShowTreasureSection { get; set; } = true;
-
-    [Checkbox(Order = 18, Section = "chat")]
+    [Checkbox(Order = 2, Section = "general")]
     public bool ShowBocchiChatPrefix { get; set; } = true;
 
     // Drawn by the main window's out-of-zone screen, not the config window.

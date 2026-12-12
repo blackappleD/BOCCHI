@@ -5,30 +5,17 @@
     "targets": "Enemies",
     "spots": "Farm spots",
     "pulls": "Pulling",
-    "home": "After combat",
     "buffs": "Pull buffs",
-    "yields": "Pause for",
-    "debug": "Debug"
+    "yields": "Pause for"
   },
   "fields": {
     "should_handle_targeting": {
       "label": "Auto-target enemies",
       "tooltip": "BOCCHI picks the targets while pulling. Once the fight starts, your combat plugin picks them."
     },
-    "force_target_central_enemy": {
-      "label": "Prefer the middle of the pack",
-      "tooltip": "Target the enemy in the middle of the pack, not the closest one. Only used when you fight without a combat plugin."
-    },
     "consider_special_mobs": {
       "label": "Include special enemies",
       "tooltip": "Also pull enemies that only appear in certain weather or at certain times."
-    },
-    "count_special_mobs_toward_minimum": {
-      "label": "Count specials toward minimums",
-      "tooltip": "On: special enemies count towards the minimums below.\nOff: they are still pulled, but don't count."
-    },
-    "only_start_out_of_combat": {
-      "label": "Wait until combat fully ends"
     },
     "max_mob_level": {
       "label": "Max enemy level"
@@ -39,7 +26,7 @@
     },
     "max_euclidean_distance": {
       "label": "Max pull range",
-      "tooltip": "Enemies farther away than this are ignored."
+      "tooltip": "Enemies farther than this from the farm spot are ignored."
     },
     "spots": {
       "label": "Farm spots",
@@ -61,26 +48,6 @@
       "label": "Auto-travel to selected mob area",
       "tooltip": "When no farm spot is enabled, walk to the known spawn area of the nearest selected mob in this zone. If the area is claimed by others, moves on to the next selected mob. Coordinates are approximate; night/weather-only mobs have no area."
     },
-    "claimed_spot_seconds": {
-      "label": "Leave if claimed after (seconds)",
-      "tooltip": "If other players keep claiming the enemies or stand on your spot for this long, BOCCHI treats the spot as claimed and moves to the next one until you restart."
-    },
-    "claimed_player_radius": {
-      "label": "Claimed player radius (yalms)",
-      "tooltip": "How close another player has to stay to your farm spot before it counts as claimed."
-    },
-    "min_euclidean_distance_to_return_home": {
-      "label": "Walk back if farther than (yalms)",
-      "tooltip": "After a fight, only walk back to the farm spot if you ended up farther away than this."
-    },
-    "return_to_start_in_waiting_phase": {
-      "label": "Return to spot after combat",
-      "tooltip": "Walk back to the farm spot when combat ends. With no spots, that is where you pressed Start."
-    },
-    "render_debug_lines": {
-      "label": "Show debug lines",
-      "tooltip": "While farming, draw red lines to enemies BOCCHI can pull and green lines to enemies you are fighting."
-    },
     "apply_battle_bell": {
       "label": "Use Battle Bell",
       "tooltip": "Before each pull, switch to Geomancer, use Battle Bell, then switch back."
@@ -96,14 +63,6 @@
     "apply_counterstance": {
       "label": "Use Counterstance",
       "tooltip": "Just before the pull, use the Phantom Monk's Counterstance. Needs Monk level 3."
-    },
-    "maximum_battle_bell_wait_time": {
-      "label": "Longest wait for a buff (seconds)",
-      "tooltip": "If Battle Bell, Ringing Respite or Counterstance is on cooldown for longer than this, pull without it."
-    },
-    "quickstep_skip_if_remaining_minutes": {
-      "label": "Skip Quickstep if Quicker Step has (minutes left)",
-      "tooltip": "Don't use Quickstep while your Quicker Step crystal buff still has at least this many minutes left. 0 = use it every pull."
     },
     "minimum_mobs_to_start_loop": {
       "label": "Minimum enemies to start"
@@ -150,7 +109,7 @@
     },
     "treasure_hunt_prefer_pots": {
       "label": "Prioritize pots during timed hunt",
-      "tooltip": "On: a Magic Pot also interrupts the treasure hunt.\nOff: the hunt runs to the end, even when a pot appears."
+      "tooltip": "A Magic Pot also interrupts the treasure hunt."
     },
     "yield_to_crystal_buffs": {
       "label": "Refresh crystal buffs when low",
@@ -163,7 +122,16 @@
       "zone_filter": "Zone",
       "zone_all": "All zones",
       "zone_south_horn": "South Horn",
-      "zone_north_horn": "North Horn"
+      "zone_north_horn": "North Horn",
+      "shown": "{0} / {1} shown"
+    },
+    "stay_at_farm_spot": {
+      "label": "Stay near the farm spot",
+      "tooltip": "Keep pulling around the farm spot. When this is off, BOCCHI starts at the spot and then carries on with the enemies closest to where the last fight ended. Stack points are not used then."
+    },
+    "minimum_hp_percent_to_pull": {
+      "label": "Minimum HP before pulling (%)",
+      "tooltip": "Wait until your HP is at least this much before starting the next pull. 0 = don't wait."
     }
   }
 }

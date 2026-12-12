@@ -1,20 +1,238 @@
 using System.Numerics;
 using BOCCHI.Common.Config;
+using BOCCHI.Common.Data.Mobs;
 using BOCCHI.Common.Data.Paths;
-using BOCCHI.Common.Data.Zones.Graph;
-using BOCCHI.Common.Data.Zones.Graph.Traversal;
+using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services.Logging;
+using BOCCHI.Common.Services.Paths;
+using BOCCHI.Treasure.Hunt;
+using Ocelot.Ipc.MappingTheRealm;
+using Ocelot.Config;
 using Ocelot.Chain;
 using Ocelot.Chain.Middleware.Step;
-using Newtonsoft.Json;
 using Ocelot.Services.Pathfinding;
-using Ocelot.UI;
 using Xunit;
 
 namespace BOCCHI.Tests;
 
 public class DecisionTests
 {
+    [Fact]
+    public void ShortTripsSkipShardsAndKeepTheCallersOptions()
+    {
+        MovementOptions? shortTrip = MappingTheRealmRoute.ForDistance(MovementOptions.OnFoot, 120f);
+        Assert.Equal(false, shortTrip?.UseAethernet);
+        Assert.Equal(false, shortTrip?.UseAetherytes);
+        Assert.Equal(false, shortTrip?.UseWarps);
+        Assert.Equal(false, shortTrip?.UseMount);
+
+        Assert.Equal(false, MappingTheRealmRoute.ForDistance(null, 30f)?.UseAethernet);
+        Assert.Null(MappingTheRealmRoute.ForDistance(null, 400f));
+        Assert.Same(MovementOptions.OnFoot, MappingTheRealmRoute.ForDistance(MovementOptions.OnFoot, 400f));
+    }
+
+    [Fact]
+    public void TheSpotTheHuntSwitchedToStaysFirstWhateverTheRebuildFilters()
+    {
+        Assert.Equal([1790u], LiveDivert.RouteStart([1820u, 1790u], 1790u, id => id == 1804u));
+        Assert.Equal([9u, 5u, 7u], LiveDivert.RouteStart([5u, 7u, 9u], 9u));
+        Assert.Equal([7u], LiveDivert.RouteStart([5u, 7u], null, id => id == 7u));
+    }
+
+    private static MappingTheRealmTrip Trip(IChainManager manager)
+    {
+        IChain chain = StandIn.For<IChain>(c => c
+            .Answers("UseMiddleware", _ => c)
+            .Answers("UseStepMiddleware", _ => c)
+            .Answers("Then", _ => c));
+        IZone zone = StandIn.For<IZone>(z => z.Answers("get_TerritoryType", (ushort)1252));
+        return new(
+            "Test",
+            MappingTheRealmTrips.WidenTo,
+            StandIn.For<IChainFactory>(f => f.Answers("Create", _ => chain)),
+            manager,
+            StandIn.For<IMappingTheRealmIpc>(),
+            StandIn.For<IPathfinder>(),
+            StandIn.For<Ocelot.Ipc.VNavmesh.IVNavmeshIpc>(),
+            StandIn.For<IZoneProvider>(z => z.Answers("GetZone", zone)),
+            StandIn.For<Dalamud.Plugin.Services.ICondition>(),
+            StandIn.For<Dalamud.Plugin.Services.IGameGui>(),
+            new QuietLog<MappingTheRealmTrips>());
+    }
+
+    [Fact]
+    public void ACofferDroppingInAndOutOfViewKeepsTheSameTrip()
+    {
+        IChainManager manager = StandIn.For<IChainManager>(m => m.Answers("Manage", _ => new TaskCompletionSource<ChainResult>().Task));
+        MappingTheRealmTrip leg = Trip(manager);
+        Vector3 coffer = new(100f, 0f, 100f);
+        int Trips() => ((StandIn)(object)manager).Calls.Count(c => c == "Manage");
+
+        leg.Go(coffer, 2f, baseId: 2014741);
+        leg.Go(coffer, 25f);
+        leg.Go(coffer, 2f, baseId: 2014741);
+        Assert.Equal(1, Trips());
+        Assert.True(leg.HeadsForObject);
+
+        leg.Go(coffer + new Vector3(10f, 0f, 0f), 25f);
+        Assert.Equal(2, Trips());
+    }
+
+    [Fact]
+    public void AFailedObjectTripEndingBesideItCountsAndIsRetriedAsAnAreaTrip()
+    {
+        IChainManager manager = StandIn.For<IChainManager>(m => m.Answers("Manage", _ => Task.FromResult(ChainResult.Failure("untargetable"))));
+        MappingTheRealmTrip leg = Trip(manager);
+        Vector3 carrot = new(100f, 50f, 100f);
+
+        leg.Go(carrot, 2f, baseId: 2010139);
+        Assert.True(leg.Reached(carrot + new Vector3(0.1f, 0f, 0f), carrot, 2f));
+        Assert.False(leg.Reached(carrot + new Vector3(6f, 0f, 0f), carrot, 2f));
+        Assert.False(leg.Reached(carrot + new Vector3(0f, 20f, 0f), carrot, 2f));
+
+        leg.Cancel();
+        leg.Go(carrot, 2f, baseId: 2010139);
+        Assert.False(leg.HeadsForObject);
+    }
+
+    [Fact]
+    public void AnObjectTripStoppedFromOutsideIsAskedForAgainAsAnObjectTrip()
+    {
+        int trips = 0;
+        IChainManager manager = StandIn.For<IChainManager>(m => m.Answers("Manage", _ =>
+            trips++ == 0 ? Task.FromResult(ChainResult.Canceled()) : new TaskCompletionSource<ChainResult>().Task));
+        MappingTheRealmTrip leg = Trip(manager);
+        Vector3 coffer = new(100f, 0f, 100f);
+
+        leg.Go(coffer, 2f, baseId: 1849);
+        leg.Cancel();
+        leg.Go(coffer, 2f, baseId: 1849);
+        Assert.True(leg.HeadsForObject);
+    }
+
+    [Fact]
+    public void AnObjectTripBrokenByAFightIsAskedForAgainAsAnObjectTrip()
+    {
+        int trips = 0;
+        IChainManager manager = StandIn.For<IChainManager>(m => m.Answers("Manage", _ =>
+            trips++ == 0 ? Task.FromResult(ChainResult.Failure("stopped")) : new TaskCompletionSource<ChainResult>().Task));
+        MappingTheRealmTrip leg = Trip(manager);
+        Vector3 coffer = new(100f, 0f, 100f);
+
+        leg.Go(coffer, 2f, baseId: 1849);
+        leg.Cancel(retryObject: true);
+        leg.Go(coffer, 2f, baseId: 1849);
+        Assert.True(leg.HeadsForObject);
+    }
+
+    [Fact]
+    public void ASharedSpotOnlyMovesTheBuiltInSpotItIsClosestTo()
+    {
+        List<Vector3> Correct(List<Vector3> baked, List<Vector3> remote) =>
+            BOCCHI.Treasure.Services.CrowdsourcedPadCorrection.CorrectBaked(baked, remote, 9f, p => p, (_, p) => p);
+        Vector3 origin = new(0f, 100f, 0f);
+
+        Assert.Equal([origin with { X = 10f }], Correct([origin], [origin with { X = 10f }]));
+        Assert.Equal([origin], Correct([origin], [origin with { X = 2f }]));
+        Assert.Equal([origin], Correct([origin], [origin with { X = 60f }]));
+        Assert.Equal([origin, origin with { X = 12f }], Correct([origin, origin with { X = 12f }], [origin with { X = 10f }]));
+    }
+
+    [Fact]
+    public void ASpotYouCanSeeOnlyWinsWhenItIsClearlyCloser()
+    {
+        Assert.True(LiveDivert.IsWorthIt(currentIsLive: false, liveDistance: 200f, currentDistance: 100f));
+        Assert.False(LiveDivert.IsWorthIt(currentIsLive: true, liveDistance: 96f, currentDistance: 100f));
+        Assert.True(LiveDivert.IsWorthIt(currentIsLive: true, liveDistance: 90f, currentDistance: 100f));
+    }
+
+    [Fact]
+    public void TheHuntDoesNotSwitchBackToASpotItLeftUntilThatSpotIsDone()
+    {
+        Assert.True(LiveDivert.MayReturnTo(1847u, new HashSet<uint>(), new HashSet<uint>()));
+        Assert.False(LiveDivert.MayReturnTo(1851u, new HashSet<uint> { 1851u }, new HashSet<uint>()));
+        Assert.True(LiveDivert.MayReturnTo(1851u, new HashSet<uint> { 1851u }, new HashSet<uint> { 1851u }));
+    }
+
+    [Fact]
+    public void AFateWhoseCentreHasNoGroundIsRetriedWithAWiderLanding()
+    {
+        Assert.Equal(5f, MappingTheRealmRoute.AreaRadius(1, 5f, 15f));
+        Assert.Equal(8f, MappingTheRealmRoute.AreaRadius(2, 5f, 15f));
+        Assert.Equal(15f, MappingTheRealmRoute.AreaRadius(5, 5f, 15f));
+        Assert.Equal(5, MappingTheRealmRoute.Attempts(5f, 15f));
+        Assert.Equal(5f, MappingTheRealmRoute.AreaRadius(2, 5f, null));
+        Assert.Equal(25f, MappingTheRealmRoute.AreaRadius(3, 25f, 15f));
+        Assert.Equal(2, MappingTheRealmRoute.Attempts(25f, 15f));
+    }
+
+    [Fact]
+    public void OnlyATripWithoutARouteThatMayEndShortTriesAPartialPath()
+    {
+        const string noGround = "Could not reach ground within 15 yalms of <1, 2, 3> after 0 route attempt(s).";
+        Assert.True(MappingTheRealmRoute.MayTryPartial(noGround, 5f, 15f, null));
+        Assert.True(MappingTheRealmRoute.MayTryPartial("No MappingTheRealm route was found to T1252", 5f, null, null));
+        Assert.False(MappingTheRealmRoute.MayTryPartial("vnavmesh stopped following the path", 5f, 15f, null));
+        Assert.False(MappingTheRealmRoute.MayTryPartial(noGround, 25f, 15f, null));
+        Assert.False(MappingTheRealmRoute.MayTryPartial(noGround, 1f, 0f, null));
+        Assert.False(MappingTheRealmRoute.MayTryPartial(noGround, 2f, 15f, 1849));
+    }
+
+    private static Ocelot.Ipc.VNavmesh.IVNavmeshIpc Mesh(Vector3? nearest) =>
+        StandIn.For<Ocelot.Ipc.VNavmesh.IVNavmeshIpc>(v => v
+            .Answers("IsAvailable", true)
+            .Answers("IsNavmeshReady", true)
+            .Answers("TryFindPointOnMesh", a =>
+            {
+                a[3] = nearest ?? (Vector3)a[0]!;
+                return nearest != null;
+            })
+            .Answers("TryFindPointOnFloor", a =>
+            {
+                a[2] = new Vector3(344.2f, 96.13f, 185.62f);
+                return true;
+            }));
+
+    [Fact]
+    public void APotSpotIsNotMovedToGroundBesideIt()
+    {
+        Vector3 spot = new(341.44f, 96f, 194.75f);
+        Vector3 under = spot with { Y = 95.9f };
+
+        Assert.True(BOCCHI.Treasure.Services.TreasurePathing.TrySnapToNavmesh(spot, spot.Y, Mesh(under), out Vector3 pathable));
+        Assert.Equal(under, pathable);
+    }
+
+    [Fact]
+    public void AnAreaTripAimsAtTheGroundNearestItsTarget()
+    {
+        Vector3 spot = new(341.44f, 96f, 194.75f);
+        Vector3 under = spot with { Y = 95.9f };
+        Vector3 floor = spot with { Y = 60f };
+        IPathfinder wide = StandIn.For<IPathfinder>(p => p.Answers("SnapToMesh", floor));
+
+        Assert.Equal(under, MappingTheRealmRoute.AreaTarget(spot, Mesh(under), wide));
+        Assert.Equal(floor, MappingTheRealmRoute.AreaTarget(spot, Mesh(null), wide));
+    }
+
+    [Fact]
+    public void ARegionTourCanStartAtAnyRegionAndKeepsItsOrder()
+    {
+        Assert.Equal([2, 3, 0, 1], LiveDivert.StartingAt([0, 1, 2, 3], 2));
+        Assert.Equal([0, 1, 2, 3], LiveDivert.StartingAt([0, 1, 2, 3], 0));
+        Assert.Equal([0, 1, 2, 3], LiveDivert.StartingAt([0, 1, 2, 3], 7));
+    }
+
+    [Fact]
+    public void OldSavedMobsAreSwappedForTheirNewIds()
+    {
+        List<Mob> mobs = [Mob.Goobbue, Mob.Taurus, Mob.Taurus2];
+
+        MobData.ReplaceLegacyMobs(mobs);
+
+        Assert.Equal([Mob.Goobbue2, Mob.Taurus2], mobs);
+    }
+
     [Theory]
     [InlineData(75, 74, false)]
     [InlineData(75, 75, true)]
@@ -42,10 +260,10 @@ public class DecisionTests
     {
         FatesConfig config = new();
 
-        Assert.False(config.IsPotFallbackGatingEnabled(1976, true, false, false, false));
-        Assert.False(config.IsPotFallbackGatingEnabled(0, true, false, true, true));
-        Assert.True(config.IsPotFallbackGatingEnabled(1976, false, false, true, false));
-        Assert.True(config.IsPotFallbackGatingEnabled(1976, false, false, false, true));
+        Assert.False(config.IsPotFallbackGatingEnabled(1976, false, false, false));
+        Assert.False(config.IsPotFallbackGatingEnabled(0, false, true, true));
+        Assert.True(config.IsPotFallbackGatingEnabled(1976, false, true, false));
+        Assert.True(config.IsPotFallbackGatingEnabled(1976, false, false, true));
     }
 
     [Theory]
@@ -61,65 +279,31 @@ public class DecisionTests
     }
 
     [Fact]
-    public void TheThemeSettingSurvivesSaveAndLoad()
+    public void SearchingSettingsListsPagesAndTheCardsThatMatch()
     {
-        try
-        {
-            string saved = JsonConvert.SerializeObject(new UIConfig { UseBocchiTheme = false });
-            OcelotTheme.Enabled = true;
+        (string, int?, string)[] index =
+        [
+            ("General", null, "General"),
+            ("General", 2, "Stop after Return"),
+            ("General", 6, "Return to camp if not raised"),
+            ("Buffs", null, "Buffs"),
+            ("Buffs", 0, "Automate buffs"),
+        ];
 
-            JsonConvert.DeserializeObject<UIConfig>(saved);
+        Dictionary<string, (int Hits, HashSet<int>? Cards)> found = ConfigRenderer.Match(index, "return");
+        Assert.Equal(["General"], found.Keys);
+        Assert.Equal(2, found["General"].Hits);
+        Assert.Equal([2, 6], found["General"].Cards!);
 
-            Assert.False(OcelotTheme.Enabled);
-        }
-        finally
-        {
-            OcelotTheme.Enabled = true;
-        }
-    }
-
-    [Fact]
-    public async Task TheCheapestRouteWins()
-    {
-        GraphTraverser traverser = new(null!, null!, new QuietLog<DecisionTests>());
-        traverser.AddCalculator(new FixedRoute("walk", 300f, PathStep.Pathfind(Vector3.One)));
-        traverser.AddCalculator(new FixedRoute("return", 120f, PathStep.Return()));
-
-        List<PathStep> steps = await traverser.FindPath(Vector3.Zero, new Node());
-
-        Assert.Equal(PathStepKind.Return, Assert.Single(steps).Kind);
-    }
-
-    [Fact]
-    public async Task ARouteThatCannotBeatTheBestIsNotCalculated()
-    {
-        FixedRoute expensive = new("direct", 500f, PathStep.Pathfind(Vector3.One), lowerBound: 400f);
-        FixedRoute needed = new("shortcut", 80f, PathStep.Pathfind(Vector3.One), lowerBound: 50f);
-        GraphTraverser traverser = new(null!, null!, new QuietLog<DecisionTests>());
-        traverser.AddCalculator(expensive);
-        traverser.AddCalculator(needed);
-        traverser.AddCalculator(new FixedRoute("return", 120f, PathStep.Return()));
-
-        List<PathStep> steps = await traverser.FindPath(Vector3.Zero, new Node());
-
-        Assert.False(expensive.Calculated);
-        Assert.True(needed.Calculated);
-        Assert.Equal(PathStepKind.Pathfind, Assert.Single(steps).Kind);
-    }
-
-    [Fact]
-    public async Task NoRouteGivesNoSteps()
-    {
-        GraphTraverser traverser = new(null!, null!, new QuietLog<DecisionTests>());
-        traverser.AddCalculator(new FixedRoute("none", null));
-
-        Assert.Empty(await traverser.FindPath(Vector3.Zero, new Node()));
+        Assert.Null(ConfigRenderer.Match(index, "buffs")["Buffs"].Cards);
+        Assert.Empty(ConfigRenderer.Match(index, "nothing like this"));
     }
 
     [Fact]
     public void TheSameLogLineInARowIsCountedNotRepeated()
     {
-        BocchiLogBuffer buffer = new();
+        DateTime now = new(2026, 11, 23, 12, 0, 0);
+        BocchiLogBuffer buffer = new(() => now);
 
         buffer.Append(BocchiLogLevel.Info, "Chose FATE 1");
         buffer.Append(BocchiLogLevel.Info, "Chose FATE 1");
@@ -131,17 +315,94 @@ public class DecisionTests
     }
 
     [Fact]
-    public void CopyAllStartsWithTheHeaderAndLeavesOutVerboseLines()
+    public void TheReportLogStartsWithTheHeaderAndLeavesOutVerboseLines()
     {
         BocchiLogBuffer buffer = new();
         buffer.Append(BocchiLogLevel.Verbose, "Step started");
         buffer.Append(BocchiLogLevel.Warning, "Path step failed");
 
-        string copied = buffer.FormatAllForClipboard("BOCCHI 1.2.3");
+        string copied = buffer.FormatAll("BOCCHI 1.2.3");
 
         Assert.StartsWith("BOCCHI 1.2.3", copied);
         Assert.Contains("Path step failed", copied);
         Assert.DoesNotContain("Step started", copied);
+    }
+
+    [Fact]
+    public void LogLinesKeepTheirNumberFormatsAndErrorsSayWhere()
+    {
+        BocchiLogBuffer buffer = new();
+        BOCCHI.Services.Logging.CapturingPluginLog log = new(StandIn.For<Dalamud.Plugin.Services.IPluginLog>(), buffer);
+
+        log.Debug("Stuck {Dist:F1}y from {Pos:F0}", 0.099975586f, new Vector3(-439.0463f, 115.82392f, 184.4665f));
+        try
+        {
+            throw new InvalidOperationException("boom");
+        }
+        catch (InvalidOperationException ex)
+        {
+            log.Error(ex, "Route calc crashed");
+        }
+
+        IReadOnlyList<BocchiLogEntry> entries = buffer.Snapshot();
+        Assert.Equal("Stuck 0.1y from <-439, 116, 184>", entries[0].Message);
+        Assert.Contains("InvalidOperationException: boom @ ", entries[1].Message);
+        Assert.Contains(nameof(LogLinesKeepTheirNumberFormatsAndErrorsSayWhere), entries[1].Message);
+    }
+
+    [Fact]
+    public void ReportKeepsOnlyRelevantDalamudLinesAndCapsTheCombatPlugin()
+    {
+        List<string> lines =
+        [
+            "2026-11-29 10:30:13.102 +01:00 [INF] [BOCCHI] Chose FATE 1",
+            "   at BOCCHI.Something()",
+            "2026-11-29 10:30:13.200 +01:00 [INF] [OtherPlugin] not ours",
+            "2026-11-29 10:30:13.300 +01:00 [DBG] [vnavmesh] BGPart: noise",
+            "2026-11-29 10:30:13.400 +01:00 [WRN] [MappingTheRealm] no route",
+            "2026-11-29 10:30:13.500 +01:00 [VRB] [WrathCombo] chatty",
+        ];
+        lines.AddRange(Enumerable.Range(0, BOCCHI.Services.Logging.DalamudLog.HelperEntries + 5)
+            .Select(i => $"2026-11-29 10:31:00.{i % 1000:000} +01:00 [INF] [WrathCombo] line {i}"));
+
+        List<string> kept = BOCCHI.Services.Logging.DalamudLog.Filter(lines, ["BOCCHI", "MappingTheRealm", "vnavmesh"], ["WrathCombo"]);
+
+        Assert.Equal("2026-11-29 10:30:13.102 +01:00 [INF] [BOCCHI] Chose FATE 1\n   at BOCCHI.Something()", kept[0]);
+        Assert.Contains(kept, x => x.Contains("no route"));
+        Assert.DoesNotContain(kept, x => x.Contains("not ours") || x.Contains("BGPart") || x.Contains("chatty"));
+        Assert.Equal(BOCCHI.Services.Logging.DalamudLog.HelperEntries, kept.Count(x => x.Contains("[WrathCombo]")));
+        Assert.Contains(kept, x => x.EndsWith($"line {BOCCHI.Services.Logging.DalamudLog.HelperEntries + 4}"));
+    }
+
+    [Fact]
+    public void ReportHidesNamesAndOtherCharactersTravelSettings()
+    {
+        string json = """
+            { "UseMount": true, "MountId": 71, "SomethingPrivate": "x",
+              "CharacterSettings": { "111": { "UseSprint": false }, "222": { "UseSprint": true } } }
+            """;
+
+        string travel = BOCCHI.Services.Logging.ReportText.TravelSettings(json, "111");
+
+        Assert.Contains("UseMount: true", travel);
+        Assert.Contains("UseSprint: false", travel);
+        Assert.DoesNotContain("222", travel);
+        Assert.DoesNotContain("SomethingPrivate", travel);
+        Assert.Equal("Player (hidden) at C:\\Users\\(hidden)", BOCCHI.Services.Logging.ReportText.Scrub("Player Kage Bunshin at C:\\Users\\matti", ["Kage Bunshin", "matti"]));
+    }
+
+    [Fact]
+    public void ReportListsOnlyChangedSettings()
+    {
+        BOCCHI.Config.Configuration configuration = new();
+        configuration.AutomatorConfig.StayMountedWhileWaitingForCe = true;
+        configuration.PotsConfig.PotSpawnLeadMinutes = 7;
+
+        List<string> changed = BOCCHI.Services.Logging.ReportText.ChangedSettings(configuration);
+
+        Assert.Contains("Automator.StayMountedWhileWaitingForCe=on", changed);
+        Assert.Contains("Pots.PotSpawnLeadMinutes=7", changed);
+        Assert.Equal(2, changed.Count);
     }
 
     [Fact]
@@ -176,22 +437,6 @@ public class DecisionTests
 
         Assert.False(result.IsSuccess);
         Assert.Equal(4, calls);
-    }
-
-    private sealed class FixedRoute(string key, float? cost, PathStep? step = null, float? lowerBound = null)
-        : IGraphCandidateCalculator
-    {
-        public bool Calculated { get; private set; }
-
-        public string Key() => key;
-
-        public float? LowerBoundCost(ZoneGraph graph, Vector3 start, Node goal) => lowerBound;
-
-        public Task<TraversalCandidate?> CalculateAsync(ZoneGraph graph, Vector3 start, Node goal, IPathfinder pathfinder)
-        {
-            Calculated = true;
-            return Task.FromResult(cost is { } value ? new TraversalCandidate(value, [step!]) : null);
-        }
     }
 
     private sealed class NamedStep : IStep

@@ -10,8 +10,7 @@ public class CombatAutorotationFilter(IPluginStatus plugins, AutomatorConfig con
 
     public bool Filter(CombatAutorotation value)
     {
-        // Never hide the saved choice. The renderer falls back to the first entry when the current
-        // value is absent, which would show someone a backend they did not pick as though they had.
+        // Never hide the saved choice, or the list shows a backend the user did not pick.
         if (value == CombatAutorotation.None || value == config.CombatAutorotation)
         {
             return true;
@@ -22,8 +21,8 @@ public class CombatAutorotationFilter(IPluginStatus plugins, AutomatorConfig con
             CombatAutorotation.WrathCombo => true,
             CombatAutorotation.BossMod => true,
             CombatAutorotation.RotationSolverReborn =>
-                plugins.IsInstalled(CombatPluginPresence.RotationSolver),
-            CombatAutorotation.BossModReborn => plugins.IsInstalled(BossModReborn),
+                plugins.IsLoaded(CombatPluginPresence.RotationSolver),
+            CombatAutorotation.BossModReborn => plugins.IsLoaded(BossModReborn),
             _ => false,
         };
     }

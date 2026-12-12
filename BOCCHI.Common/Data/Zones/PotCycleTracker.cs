@@ -1,5 +1,4 @@
 using BOCCHI.Common.Data.Fates;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Logger;
@@ -144,7 +143,7 @@ public sealed class PotCycleTracker
         knownCyclesDirty = true;
 
         logger.Debug(
-            "[PotCycleTracker] cleared schedule for territory {Territory} ({Reason})",
+            "cleared schedule for territory {Territory} ({Reason})",
             territoryTypeId,
             string.IsNullOrEmpty(reason) ? "unspecified" : reason);
     }
@@ -212,8 +211,8 @@ public sealed class PotCycleTracker
         knownCyclesDirty = true;
         logger.Debug(
             overwriteExisting && previous.HasKnownAnchor
-                ? $"[PotCycleTracker] linker overwrite zone={territoryTypeId} pot={potFateId} spawnAt={spawnAt:O} (was pot={previous.AnchorPotFateId} spawnAt={previous.AnchorSpawnAt:O})"
-                : $"[PotCycleTracker] remote anchor zone={territoryTypeId} pot={potFateId} spawnAt={spawnAt:O} next={opposite?.Id ?? 0} nextSpawnAt={nextSpawn:O}");
+                ? $"linker overwrite zone={territoryTypeId} pot={potFateId} spawnAt={spawnAt:O} (was pot={previous.AnchorPotFateId} spawnAt={previous.AnchorSpawnAt:O})"
+                : $"remote anchor zone={territoryTypeId} pot={potFateId} spawnAt={spawnAt:O} next={opposite?.Id ?? 0} nextSpawnAt={nextSpawn:O}");
         return true;
     }
 
@@ -244,7 +243,7 @@ public sealed class PotCycleTracker
         DateTimeOffset nextSpawn = spawnAt + PotCycleInterval;
 
         logger.Debug(
-            $"[PotCycleTracker] zone={territoryType} local anchor pot={activeId} next={opposite?.Id ?? 0} nextSpawnAt={(opposite == null ? "none" : nextSpawn.ToString("O"))}");
+            $"zone={territoryType} local anchor pot={activeId} next={opposite?.Id ?? 0} nextSpawnAt={(opposite == null ? "none" : nextSpawn.ToString("O"))}");
 
         return new PotCycleSnapshot
         {
@@ -302,7 +301,7 @@ public sealed class PotCycleTracker
         if (rolled > 0)
         {
             logger.Debug(
-                "[PotCycleTracker] zone={Territory} rolled stale prediction x{Rolled} → next={NextId} at {NextSpawn:O}",
+                "zone={Territory} rolled stale prediction x{Rolled} → next={NextId} at {NextSpawn:O}",
                 territoryType,
                 rolled,
                 nextPotId,
@@ -350,9 +349,7 @@ public static class PotFallbackWindow
             return new(true, $"{activityName} allowed: pot prediction overdue (stale).");
         }
 
-        // Cutoff is minutes until the pot spawns — independent of spawn-lead (leave-early).
-        // Measuring against departure (= spawn − lead) stacked the sliders and blocked FATEs
-        // for lead+cutoff minutes (e.g. lead 5 + FATE 5 ⇒ no FATEs for 10m).
+        // Measure the cutoff to the spawn, not the departure, or the two sliders add up and block FATEs.
         if (cutoffWindow > TimeSpan.Zero && timeUntilSpawn <= cutoffWindow)
         {
             return new(
@@ -362,6 +359,16 @@ public static class PotFallbackWindow
 
         return new(true, $"{activityName} allowed: next pot in {Format(timeUntilSpawn)}.");
     }
+
+    public static bool PotWorkDue(
+        IZone zone,
+        IEnumerable<Fate> liveFates,
+        PotCycleSnapshot cycle,
+        DateTimeOffset now,
+        int spawnLeadMinutes) =>
+        liveFates.Any(f => zone.IsPotFate(f.Id.Value))
+        || cycle.CurrentActivePotFateId != 0
+        || ShouldPreposition(cycle, now, spawnLeadMinutes, potFarmingEnabled: true);
 
     public static bool ShouldPreposition(
         PotCycleSnapshot cycle,

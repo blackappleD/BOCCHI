@@ -9,12 +9,15 @@ using Dalamud.Interface.Utility.Raii;
 using Microsoft.Extensions.DependencyInjection;
 using Ocelot.Config;
 using Ocelot.Ipc.Lifestream;
+using Ocelot.Extensions;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.RotationSolverReborn;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Rotation.Services;
 using Ocelot.Services.PluginStatus;
 using Ocelot.Services.Translation;
 using Ocelot.Services.WindowManager;
+using Ocelot.UI;
 using Ocelot.Windows;
 using System.Numerics;
 
@@ -30,10 +33,11 @@ public class MainRenderer
     IConfigSaver saver,
     IConfigWindow configWindow,
     IVNavmeshIpc vnav,
-    ILifestreamIpc lifestream,
+    IMappingTheRealmIpc mtr,
     IPluginStatus pluginStatus,
     IRotationSolverRebornIpc rsr,
     AutomatorConfig automatorConfig,
+    IConfigRenderer configRenderer,
     ITranslator<MainWindow> translator
 ) : IMainRenderer
 {
@@ -43,7 +47,7 @@ public class MainRenderer
         (MainWindowSection.PotsTreasure, [MainWindowSection.PotsTreasure], "treasure"),
         (MainWindowSection.MobFarmer, [MainWindowSection.MobFarmer], "mob_farmer"),
         (MainWindowSection.Treasure, [MainWindowSection.Treasure], "treasure"),
-        (MainWindowSection.World, [MainWindowSection.World], "automation"),
+        (MainWindowSection.World, [MainWindowSection.World], "fates"),
     ];
 
     private IEnumerable<IDynamicRenderer>? renderers;
@@ -54,7 +58,11 @@ public class MainRenderer
 
     private bool showCompletionist;
 
+    private MainWindowSection openTab = MainWindowSection.Automation;
+
     public string? ConfigGroup { get; private set; }
+
+    public bool Minimized { get; set; }
 
     private List<IDynamicRenderer> OrderedRenderers =>
         (renderers ??= services.GetServices<IDynamicRenderer>())
@@ -74,13 +82,20 @@ public class MainRenderer
             return;
         }
 
-        List<IDynamicRenderer> all = OrderedRenderers;
-
-        statusBar.Render();
-        DrawTrackerLine(all.Where(r => r.Section == MainWindowSection.Trackers).ToList());
-        BocchiUi.EndStickyHeader();
-
+        bool completionistTab = openTab == MainWindowSection.Automation && showCompletionist;
+        statusBar.Render(Minimized, completionistTab ? MainWindowSection.Completionist : openTab);
         FollowRunningMode();
+        if (Minimized)
+        {
+            openTab = pendingTab ?? openTab;
+            ConfigGroup = Tabs.First(t => t.Tab == openTab).ConfigGroup;
+            return;
+        }
+
+        List<IDynamicRenderer> all = OrderedRenderers;
+        statusBar.RenderActions();
+        DrawTrackerLine(all.Where(r => r.Section == MainWindowSection.Trackers).ToList());
+        ImGui.Spacing();
 
         using var tabBar = ImRaii.TabBar("##bocchi_main_tabs");
         if (!tabBar.Success)
@@ -108,17 +123,19 @@ public class MainRenderer
                 continue;
             }
 
+            OcelotWidgets.TabUnderline();
             using var body = ImRaii.Child($"##bocchi_tab_body_{tab}", new Vector2(0, -1), false);
             if (!body.Success)
             {
                 continue;
             }
 
+            openTab = tab;
             ConfigGroup = configGroup;
             DrawTabBody(tab, tabRenderers);
         }
 
-        // A hidden tab can't be selected; don't keep the request for a later frame.
+        // Drop the request, or a hidden tab opens in a later frame.
         pendingTab = null;
     }
 
@@ -178,16 +195,11 @@ public class MainRenderer
             bool hasCompletionist = tabRenderers.Any(r => r.Section == MainWindowSection.Completionist);
             if (hasNormal && hasCompletionist)
             {
-                if (ImGui.RadioButton(translator.T(".sections.automation_normal"), !showCompletionist))
-                {
-                    showCompletionist = false;
-                }
-
-                ImGui.SameLine(0f, 16f);
-                if (ImGui.RadioButton(GetSectionTitle(MainWindowSection.Completionist), showCompletionist))
-                {
-                    showCompletionist = true;
-                }
+                showCompletionist = OcelotWidgets.Switch(
+                    "automation_kind",
+                    showCompletionist ? 1 : 0,
+                    translator.T(".sections.automation_normal"),
+                    GetSectionTitle(MainWindowSection.Completionist)) == 1;
             }
 
             MainWindowSection shown = hasCompletionist && (showCompletionist || !hasNormal)
@@ -214,6 +226,39 @@ public class MainRenderer
 
             ImGui.Spacing();
         }
+
+        DrawQuickSettings(tab);
+    }
+
+    private void DrawQuickSettings(MainWindowSection tab)
+    {
+        if (!QuickSettings.Tabs.TryGetValue(tab, out (Type Config, string Property)[]? fields)
+            || !OcelotWidgets.SectionHeader(translator.T(".quick_settings"), $"quick_settings_{tab}"))
+        {
+            return;
+        }
+
+        if (!BocchiUi.BeginPanel($"quick_settings_{tab}"))
+        {
+            return;
+        }
+
+        // Sliders default to a share of the window width, which pushes long labels past the panel edge.
+        ITranslator root = services.GetRequiredService<ITranslator>();
+        float labelWidth = fields.Max(f => f.Config.GetProperty(f.Property) is { } p ? ImGui.CalcTextSize(p.Label(f.Config, root)).X : 0f);
+        float available = ImGui.GetContentRegionAvail().X;
+        ImGui.PushItemWidth(MathF.Max(available * 0.35f, available - labelWidth - ImGui.GetStyle().ItemInnerSpacing.X - OcelotUi.HelpMarkerWidth - 24f));
+
+        foreach ((Type configType, string property) in fields)
+        {
+            if (services.GetService(configType) is IAutoConfig config)
+            {
+                configRenderer.RenderField(config, property);
+            }
+        }
+
+        ImGui.PopItemWidth();
+        BocchiUi.EndPanel();
     }
 
     private void DrawMissingPlugin(MainWindowSection tab)
@@ -240,9 +285,9 @@ public class MainRenderer
             return "vnavmesh";
         }
 
-        if (!lifestream.IsAvailable)
+        if (!mtr.IsAvailable)
         {
-            return "Lifestream";
+            return "MappingTheRealm";
         }
 
         if (tab is not (MainWindowSection.Automation or MainWindowSection.MobFarmer))

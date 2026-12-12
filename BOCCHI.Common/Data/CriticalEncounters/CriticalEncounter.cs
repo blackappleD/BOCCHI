@@ -1,5 +1,4 @@
 ﻿using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph;
 using ECommons;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using FFXIVClientStructs.FFXIV.Client.LayoutEngine;
@@ -44,6 +43,9 @@ public class CriticalEncounter(
 
     public int StartTimestamp { get; private set; } = ev.StartTimestamp;
 
+    // Unnamed byte after State: 4 joined, 5 in the battle
+    public static unsafe byte ReadMyStatus(DynamicEvent* ev) => ((byte*)&ev->State)[1];
+
     private static unsafe Vector3 TryReadLayoutPosition(DynamicEvent ev)
     {
         LayoutManager* layout = LayoutWorld.Instance()->ActiveLayout;
@@ -77,16 +79,13 @@ public class CriticalEncounter(
 
     private static Vector3 ResolvePosition(DynamicEvent ev, Vector3 fallbackPosition)
     {
-        Vector3 live = TryReadLayoutPosition(ev);
-        bool hasLive = !float.IsNaN(live.X);
-        bool hasAuthored = !float.IsNaN(fallbackPosition.X);
-
-        if (hasAuthored)
+        if (!float.IsNaN(fallbackPosition.X))
         {
             return fallbackPosition;
         }
 
-        return hasLive ? live : fallbackPosition;
+        Vector3 live = TryReadLayoutPosition(ev);
+        return float.IsNaN(live.X) ? fallbackPosition : live;
     }
 
     public void Update(DynamicEvent ev)
@@ -183,14 +182,14 @@ public class CriticalEncounter(
         Radius = NavigationConstants.CriticalEncounterPaddedRadius(sizeOk, shape);
     }
 
-    public TimeSpan? GetTimeUntilStart()
+    public TimeSpan? GetTimeUntilStart(Func<DateTimeOffset>? clock = null)
     {
         if (StartTimestamp == 0)
         {
             return null;
         }
 
-        TimeSpan remaining = DateTimeOffset.FromUnixTimeSeconds(StartTimestamp) - DateTimeOffset.UtcNow;
+        TimeSpan remaining = DateTimeOffset.FromUnixTimeSeconds(StartTimestamp) - (clock?.Invoke() ?? DateTimeOffset.UtcNow);
         return remaining;
     }
 

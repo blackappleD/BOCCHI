@@ -1,6 +1,6 @@
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Aethernet;
-using BOCCHI.Common.Data.OccultCrescent;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
@@ -8,7 +8,6 @@ using BOCCHI.MobFarmer.Services;
 using BOCCHI.Services.Shopping.Backends;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
-using Ocelot.Chain;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Lifecycle;
 using Ocelot.Services.Logger;
@@ -32,13 +31,11 @@ public sealed class ShoppingService(
     ICriticalEncounterContext criticalEncounters,
     IAutomatorMemory memory,
     Func<IMobFarmer> farmerFactory,
-    IChainManager chainManager,
-    IChainFactory chains,
     ICondition conditions,
-    IGameGui gui,
     IPathfinder pathfinder,
     IVNavmeshIpc vnav,
     IPlayer player,
+    MappingTheRealmTrips trips,
     ILogger<ShoppingService> logger
 ) : IShoppingService, IOnUpdate
 {
@@ -56,7 +53,7 @@ public sealed class ShoppingService(
     /// </summary>
     private static readonly TimeSpan NotReadyCooldown = TimeSpan.FromMinutes(2);
 
-    private readonly CampReturnSession campReturn = new("Shopping::Return");
+    private readonly CampReturnSession campReturn = trips.CreateCampReturn("Shopping::Return");
 
     private IMobFarmer Farmer => farmerFactory();
 
@@ -289,17 +286,7 @@ public sealed class ShoppingService(
         }
 
         ClaimPriority();
-        CampReturnSession.TickResult result = campReturn.Tick(
-            zone,
-            player.Position,
-            blockedFromReturn: conditions[ConditionFlag.InCombat] || conditions[ConditionFlag.Unconscious],
-            zones,
-            conditions,
-            gui,
-            pathfinder,
-            vnav,
-            chainManager,
-            chains);
+        CampReturnSession.TickResult result = campReturn.Tick(blockedFromReturn: conditions[ConditionFlag.InCombat] || conditions[ConditionFlag.Unconscious]);
 
         switch (result)
         {
@@ -416,7 +403,7 @@ public sealed class ShoppingService(
         session = null;
         priorityClaimed = false;
         forcedSession = false;
-        campReturn.Cancel(chainManager, pathfinder, vnav);
+        campReturn.Cancel();
         pathfinder.Stop();
         vnav.Stop();
 

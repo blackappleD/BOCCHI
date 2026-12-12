@@ -1,4 +1,10 @@
 {
+  "activities": {
+    "label": "Activities"
+  },
+  "plugin": {
+    "label": "Plugin"
+  },
   "automation": {
     "label": "Illegal Mode"
   },
@@ -22,8 +28,5 @@
   },
   "logs": {
     "label": "Logs"
-  },
-  "movement": {
-    "label": "Movement"
   }
 }

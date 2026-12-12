@@ -1,3 +1,4 @@
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Automator.Data;
 using BOCCHI.Automator.Services;
 using BOCCHI.Common.Config;
@@ -6,7 +7,6 @@ using BOCCHI.Common.Data.Goals;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using Ocelot.Extensions;
@@ -25,6 +25,7 @@ public class InFateHandler
     IObjectTable objects,
     ICondition conditions,
     IPathfinder pathfinder,
+    MappingTheRealmTrips trips,
     AutoRotationController autoRotation,
     IPlayer playerState,
     AutomatorConfig config,
@@ -32,6 +33,8 @@ public class InFateHandler
     ILogger<InFateHandler> logger
 ) : ScoreStateHandler<AutomatorState, StatePriority>(AutomatorState.InFate)
 {
+    private readonly MappingTheRealmTrip engage = trips.Create("Fate::Engage");
+
     public override StatePriority GetScore()
     {
         if (!memory.TryRemember<GoalMemory>(out GoalMemory goal) || goal.Goal.GoalType is not FateGoal fateGoal)
@@ -74,6 +77,7 @@ public class InFateHandler
         memory.TryAdd(new SuspendTravelForActivityMemory());
         memory.Forget<GoalPathStepMemory>();
         pathfinder.Stop();
+        engage.Cancel();
         autoRotation.EnableForFate();
         memory.Forget<CommittedFateMemory>();
         FateId? entered = context.GetFateId();
@@ -94,8 +98,7 @@ public class InFateHandler
 
     public override void Exit(AutomatorState next)
     {
-        // Drop SuspendTravel first so DisableAi actually turns combat off while down.
-        // After raise, Pathfinding walks back to handoff if EventId alone is not enough.
+        // Clear this first, or combat stays on while you are dead.
         if (next == AutomatorState.Dead)
         {
             memory.Forget<SuspendTravelForActivityMemory>();
@@ -125,6 +128,7 @@ public class InFateHandler
             if (!pathfinder.IsIdle())
             {
                 pathfinder.Stop();
+                engage.Cancel();
             }
 
             return;
@@ -144,7 +148,7 @@ public class InFateHandler
                 playerState,
                 fateTargets,
                 conditions,
-                pathfinder,
+                engage,
                 "InFate",
                 approach.IsPending,
                 stopPathfinderInCombat: true))

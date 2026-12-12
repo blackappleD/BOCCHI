@@ -33,7 +33,8 @@
       "already_installed": "{plugin} は既にインストールされています。",
       "install_failed": "{plugin} をインストールできませんでした。プラグインインストーラーまたは /xllog で詳細を確認してください。",
       "leftover_removed": "{plugin} の残存ファイルを削除してインストールしました。",
-      "leftover_in_use": "{plugin} をインストールできません：残存ファイル「{path}」が使用中です。ゲームを終了するかフォルダーを削除してから再試行してください。"
+      "leftover_in_use": "{plugin} をインストールできません：残存ファイル「{path}」が使用中です。ゲームを終了するかフォルダーを削除してから再試行してください。",
+      "vnavmesh_name": "移動 (vnavmesh)"
     }
   }
 }

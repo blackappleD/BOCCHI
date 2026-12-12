@@ -16,7 +16,7 @@ public static class PotTimerUi
         ITranslator<MainWindow> translator)
     {
         ExcelSheet<XIVFate> sheet = data.GetExcelSheet<XIVFate>();
-        IReadOnlyList<PotCycleSnapshot> known = potCycle.KnownCycles;
+        IReadOnlyList<PotCycleSnapshot> known = ShownCycles(potCycle, zones);
 
         if (known.Count == 0)
         {
@@ -35,13 +35,23 @@ public static class PotTimerUi
         }
     }
 
+    // Other zones are not refreshed, so they only show a countdown that is still running.
+    private static IReadOnlyList<PotCycleSnapshot> ShownCycles(IPotCycleTracker potCycle, IZoneProvider zones)
+    {
+        ushort territory = zones.GetZone().TerritoryType;
+        return potCycle.KnownCycles
+            .Where(c => c.TerritoryTypeId == territory
+                || (c.CurrentActivePotFateId == 0 && c.HasPredictedNextPot && c.PredictedNextSpawnAt > DateTimeOffset.UtcNow))
+            .OrderBy(c => c.TerritoryTypeId != territory)
+            .ToList();
+    }
+
     public static string? FormatCompact(
         IPotCycleTracker potCycle,
-        IDataManager data,
+        IZoneProvider zones,
         ITranslator<MainWindow> translator)
     {
-        ExcelSheet<XIVFate> sheet = data.GetExcelSheet<XIVFate>();
-        IReadOnlyList<PotCycleSnapshot> known = potCycle.KnownCycles;
+        IReadOnlyList<PotCycleSnapshot> known = ShownCycles(potCycle, zones);
         if (known.Count == 0)
         {
             return null;

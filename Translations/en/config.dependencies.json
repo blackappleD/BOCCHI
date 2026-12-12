@@ -33,7 +33,8 @@
       "already_installed": "{plugin} is already installed.",
       "install_failed": "Could not install {plugin}. Check the plugin installer or /xllog for details.",
       "leftover_removed": "Removed leftover {plugin} files and installed the plugin.",
-      "leftover_in_use": "Could not install {plugin}: leftover files at '{path}' are in use. Close the game or delete that folder, then try again."
+      "leftover_in_use": "Could not install {plugin}: leftover files at '{path}' are in use. Close the game or delete that folder, then try again.",
+      "vnavmesh_name": "Travel (vnavmesh)"
     }
   }
 }

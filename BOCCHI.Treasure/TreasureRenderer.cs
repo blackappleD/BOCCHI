@@ -19,7 +19,6 @@ public class TreasureRenderer
     ICarrotHunter carrotHunter,
     IActivityNavigation navigation,
     TreasureConfig config,
-    UIConfig uiConfig,
     IPlayer player,
     ITranslator<MainWindow> translator
 ) : IDynamicRenderer
@@ -34,7 +33,7 @@ public class TreasureRenderer
         DrawNearbyTreasures();
     }
 
-    public bool ShouldRender() => uiConfig.ShowTreasureSection;
+    public bool ShouldRender() => true;
 
     private void DrawHuntPanel()
     {
@@ -275,17 +274,17 @@ public class TreasureRenderer
         foreach (TreasureCoffer treasure in treasures)
         {
             Vector3 pos = treasure.GetPosition();
-            string name = treasure.GetName();
+            string name = translator.T($".treasure.coffer_names.{treasure.GetCofferType().ToString().ToSnakeCase()}");
             string details =
                 string.Format(translator.T(".treasure.distance"), player.Position.Distance(pos));
 
             ActivitySnapshotRenderer.RenderCompactWithActions(
+                translator,
                 navigation,
                 name,
                 details,
                 pos,
-                $"treasure_{treasure.Id}",
-                includeTeleport: false);
+                $"treasure_{treasure.GameObjectId}");
         }
     }
 

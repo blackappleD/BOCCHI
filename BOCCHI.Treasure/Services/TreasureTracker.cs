@@ -1,4 +1,3 @@
-using System.Numerics;
 using System.Text.RegularExpressions;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Zones;
@@ -30,7 +29,6 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
     private readonly TimeSpan parseWideTextCooldown = TimeSpan.FromSeconds(5);
     private readonly IPlayer player;
     private readonly IZoneProvider zones;
-    private readonly CofferLocationSyncService cofferLocations;
     private readonly TreasureConfig config;
     private readonly Func<ITreasureHunter> hunter;
     private readonly Func<ICarrotHunter> carrotHunter;
@@ -52,7 +50,6 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
         IDataManager data,
         IZoneProvider zones,
         IPlayer player,
-        CofferLocationSyncService cofferLocations,
         TreasureConfig config,
         Func<ITreasureHunter> hunter,
         Func<ICarrotHunter> carrotHunter
@@ -64,7 +61,6 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
         this.data = data;
         this.zones = zones;
         this.player = player;
-        this.cofferLocations = cofferLocations;
         this.config = config;
         this.hunter = hunter;
         this.carrotHunter = carrotHunter;
@@ -101,8 +97,6 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
             return;
         }
 
-        // Key by GameObjectId — BaseId is shared by every bronze/silver of that type,
-        // so a dictionary on BaseId kept only one coffer and dropped the rest (no radar line).
         Dictionary<ulong, IGameObject> worldTreasures = objects
             .Where(o => o is { ObjectKind: ObjectKind.Treasure, IsDead: false } && o.IsValid())
             .GroupBy(o => o.GameObjectId)
@@ -110,23 +104,13 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
 
         foreach (TreasureCoffer treasure in treasures)
         {
-            if (!treasure.CheckOpened())
+            // Check the table, not IsValid(): that is false once opened, and a gone coffer can point at reused memory.
+            if (!worldTreasures.ContainsKey(treasure.GameObjectId) || !treasure.CheckOpened())
             {
                 continue;
             }
 
             CofferType cofferType = treasure.GetCofferType();
-            if (cofferType is CofferType.Bronze or CofferType.Silver)
-            {
-                Vector3 position = treasure.GetPosition();
-                cofferLocations.Submit(
-                    treasure.Id,
-                    position.X,
-                    position.Y,
-                    position.Z,
-                    cofferType.ToString());
-            }
-
             if (CountInitialised)
             {
                 if (cofferType == CofferType.Bronze)
@@ -225,7 +209,8 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
             return;
         }
 
-        AtkTextNode* textNode = addon->GetNodeById(3)->GetAsAtkTextNode();
+        AtkResNode* node = addon->GetNodeById(3);
+        AtkTextNode* textNode = node == null ? null : node->GetAsAtkTextNode();
         if (textNode == null)
         {
             return;
@@ -237,7 +222,7 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
             return;
         }
 
-        string emptyPattern = LogMessageHelper.GetLogMessagePattern(data, NoActiveChestsLogMessageId);
+        string emptyPattern = noChestsPattern ??= LogMessageHelper.GetLogMessagePattern(data, NoActiveChestsLogMessageId);
         if (!string.IsNullOrEmpty(emptyPattern) && Regex.IsMatch(text, emptyPattern))
         {
             lastParseWideText = DateTime.Now;
@@ -245,7 +230,7 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
             return;
         }
 
-        string pattern = LogMessageHelper.GetLogMessagePattern(data, ActiveChestLogMessageId);
+        string pattern = activeChestsPattern ??= LogMessageHelper.GetLogMessagePattern(data, ActiveChestLogMessageId);
         Match match = Regex.Match(text, pattern);
         if (!match.Success)
         {
@@ -261,6 +246,10 @@ public class TreasureTracker : ITreasureTracker, IOnUpdate, IDisposable
         lastParseWideText = DateTime.Now;
         ApplySightCounts(silver, bronze);
     }
+
+    private string? noChestsPattern;
+
+    private string? activeChestsPattern;
 
     private void ApplySightCounts(int silver, int bronze)
     {

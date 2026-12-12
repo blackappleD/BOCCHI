@@ -1,3 +1,4 @@
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.Automator.Data;
 using BOCCHI.Automator.Services;
 using BOCCHI.Common.Config;
@@ -6,7 +7,6 @@ using BOCCHI.Common.Data.Goals;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using Ocelot.Pathfinding.Extensions;
@@ -25,12 +25,15 @@ public class InCriticalEncounterHandler
     IObjectTable objects,
     ICondition conditions,
     IPathfinder pathfinder,
+    MappingTheRealmTrips trips,
     AutoRotationController autoRotation,
     IPlayer playerState,
     AutomatorConfig config,
     ILogger<InCriticalEncounterHandler> logger
 ) : ScoreStateHandler<AutomatorState, StatePriority>(AutomatorState.InCriticalEncounter)
 {
+    private readonly MappingTheRealmTrip engage = trips.Create("CriticalEncounter::Engage");
+
     public override StatePriority GetScore()
     {
         if (!memory.TryRemember<GoalMemory>(out GoalMemory goal)
@@ -97,6 +100,7 @@ public class InCriticalEncounterHandler
         memory.TryAdd(new SuspendTravelForActivityMemory());
         memory.Forget<GoalPathStepMemory>();
         pathfinder.Stop();
+        engage.Cancel();
         autoRotation.EnableForCriticalEncounter();
         ushort? ceId = context.GetCriticalEncounterId()?.Value;
         if (ceId == null
@@ -116,8 +120,7 @@ public class InCriticalEncounterHandler
 
     public override void Exit(AutomatorState next)
     {
-        // Keep CE commitment across Dead so raise does not drop the goal as "still pathing".
-        // Drop SuspendTravel first so DisableAi actually turns combat off while down.
+        // Clear this first, or combat stays on while you are dead. The CE goal is kept for after the raise.
         if (next == AutomatorState.Dead)
         {
             memory.Forget<SuspendTravelForActivityMemory>();
@@ -147,6 +150,7 @@ public class InCriticalEncounterHandler
             if (!pathfinder.IsIdle())
             {
                 pathfinder.Stop();
+                engage.Cancel();
             }
 
             return;
@@ -163,7 +167,7 @@ public class InCriticalEncounterHandler
             playerState,
             targets,
             conditions,
-            pathfinder,
+            engage,
             "InCriticalEncounter",
             shouldApproachTarget: false);
     }

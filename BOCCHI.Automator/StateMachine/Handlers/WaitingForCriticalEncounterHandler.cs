@@ -7,12 +7,8 @@ using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.Services.Paths;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
-using ECommons.Throttlers;
-using Ocelot.Actions;
 using Ocelot.Chain;
-using Ocelot.Extensions;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Services.Pathfinding;
 using Ocelot.States.Score;
@@ -57,9 +53,7 @@ public class WaitingForCriticalEncounterHandler
             return StatePriority.Never;
         }
 
-        // Already arrived — keep Waiting until outside the full red registration edge.
-        // The inset wait disc is only for first arrival; using it here yanked you back to the
-        // cyan stand as soon as you walked toward the rim.
+        // Once you have arrived the whole circle counts; the smaller one pulled you back from the edge.
         if (hasWaitLatch)
         {
             if (objects.LocalPlayer is { } latchedPlayer)

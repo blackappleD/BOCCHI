@@ -10,13 +10,13 @@ public static class IServiceCollectionExtensions
     public static void LoadTreasureModule(this IServiceCollection services)
     {
         services.AddSingleton<CarrotLocationSyncService>();
-        services.AddSingleton<CofferLocationSyncService>();
         services.AddSingleton<PotChestLocationSyncService>();
         services.AddSingleton<ITreasureTracker, TreasureTracker>();
         services.AddSingleton<ICarrotTracker, CarrotTracker>();
         services.AddSingleton<ITreasureHunter, TreasureHunterService>();
         services.AddSingleton<ICarrotHunter, CarrotHunterService>();
         services.AddSingleton<NinjaHideAssist>();
+        services.AddSingleton<NinjaHideTravelGate>();
         services.AddSingleton<Func<ITreasureHunter>>(sp => () => sp.GetRequiredService<ITreasureHunter>());
         services.AddSingleton<Func<ICarrotHunter>>(sp => () => sp.GetRequiredService<ICarrotHunter>());
         services.AddSingleton<IDynamicRenderer, TreasureRenderer>();

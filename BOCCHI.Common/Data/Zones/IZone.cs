@@ -1,6 +1,5 @@
 using BOCCHI.Common.Data.Aethernet;
 using BOCCHI.Common.Data.KnowledgeCrystals;
-using BOCCHI.Common.Data.Zones.Graph;
 using System.Numerics;
 
 namespace BOCCHI.Common.Data.Zones;
@@ -13,7 +12,6 @@ public interface IZone
 
     ushort ForkedTowerEventId { get; }
 
-    /// <summary>Centre of the Forked Tower entry pad (Blood platform / Magic aetherial node); null when the zone has no tower.</summary>
     Vector3? ForkedTowerEntrance { get; }
 
     bool IsOccultCrescentZone();
@@ -68,6 +66,8 @@ public interface IZone
 
     bool IsInForkedTower();
 
+    bool IsInForkedTowerWithTraps() => IsInForkedTower();
+
     bool IsPotFate(int fateId)
     {
         return GetPotFateData().Any(f => f.Id == fateId);
@@ -92,14 +92,4 @@ public interface IZone
     List<Vector3> GetAuthoredKnowledgeCrystalCenters() => [];
 
     TreasureRoutePolicy GetTreasureRoutePolicy() => new();
-
-    Task<ZoneGraph> GetGraph();
-
-    ZoneGraphLoadState GraphLoadState { get; }
-
-    ZoneGraphSource GraphSource { get; }
-
-    void InvalidateGraph(string? reason = null);
-
-    void ApplyCriticalEncounterCombat(int eventId, float combatRadius, ActivityAreaShape shape);
 }

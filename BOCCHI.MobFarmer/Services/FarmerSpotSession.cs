@@ -16,6 +16,8 @@ public sealed class FarmerSpotSession(
     MobFarmerConfig config,
     IPlayer player,
     IObjectTable objects,
+    IPartyList party,
+    IClientState client,
     IZoneProvider zones,
     IDataManager data,
     IVNavmeshIpc vnav)
@@ -25,11 +27,13 @@ public sealed class FarmerSpotSession(
 
     private const float AreaSnapExtentXZ = 25f;
 
-    private readonly HashSet<int> claimedIndices = [];
+    private static readonly TimeSpan ClaimExpiry = TimeSpan.FromMinutes(5);
+
+    private readonly Dictionary<FarmSpot, DateTimeOffset> claimedUntil = [];
 
     private readonly HashSet<Mob> claimedAreas = [];
 
-    /// <summary>Set when no configured spot applies and we're heading to a selected mob's known area.</summary>
+    /// <summary>blackappleD fork: set when no configured spot applies and we're heading to a selected mob's known area.</summary>
     private Mob? currentArea;
 
     private DateTimeOffset? contestedSinceUtc;
@@ -38,7 +42,7 @@ public sealed class FarmerSpotSession(
 
     public Vector3 Origin { get; private set; }
 
-    public Vector3? StackPoint => Current?.StackPoint;
+    public Vector3? StackPoint => config.StayAtFarmSpot ? Current?.StackPoint : null;
 
     public string? Name => Current?.Name;
 
@@ -51,7 +55,7 @@ public sealed class FarmerSpotSession(
 
     public void Begin()
     {
-        claimedIndices.Clear();
+        claimedUntil.Clear();
         claimedAreas.Clear();
         contestedSinceUtc = null;
         currentArea = null;
@@ -62,7 +66,7 @@ public sealed class FarmerSpotSession(
 
     public void Reset()
     {
-        claimedIndices.Clear();
+        claimedUntil.Clear();
         claimedAreas.Clear();
         contestedSinceUtc = null;
         currentArea = null;
@@ -72,6 +76,14 @@ public sealed class FarmerSpotSession(
     }
 
     public void MarkArrived() => NeedsApproach = false;
+
+    public void FollowPlayer()
+    {
+        if (!config.StayAtFarmSpot && !NeedsApproach)
+        {
+            Origin = player.Position;
+        }
+    }
 
     public void RequireApproachIfAway()
     {
@@ -83,7 +95,7 @@ public sealed class FarmerSpotSession(
 
     public bool TickClaimed(IMobScanner scanner)
     {
-        if (Current == null || (config.Spots.Count == 0 && currentArea == null))
+        if (!config.StayAtFarmSpot || Current == null || (config.Spots.Count == 0 && currentArea == null))
         {
             contestedSinceUtc = null;
             return false;
@@ -107,11 +119,7 @@ public sealed class FarmerSpotSession(
         }
         else
         {
-            int index = config.Spots.IndexOf(Current);
-            if (index >= 0)
-            {
-                claimedIndices.Add(index);
-            }
+            claimedUntil[Current] = DateTimeOffset.UtcNow + ClaimExpiry;
         }
 
         contestedSinceUtc = null;
@@ -142,33 +150,24 @@ public sealed class FarmerSpotSession(
         Vector3 watch = StackPoint ?? Origin;
         float radius = config.ClaimedPlayerRadius;
         ulong localId = objects.LocalPlayer?.GameObjectId ?? 0;
+        HashSet<uint> partyIds = party.Select(m => m.EntityId).ToHashSet();
         return objects.OfType<IPlayerCharacter>()
             .Any(p => p.GameObjectId != localId
+                      && !partyIds.Contains(p.EntityId)
                       && p.Position.Distance2D(watch) <= radius);
     }
 
     private FarmSpot? SelectBest(Vector3 from)
     {
-        List<(int Index, FarmSpot Spot)> enabled = [];
-        for (int i = 0; i < config.Spots.Count; i++)
-        {
-            FarmSpot spot = config.Spots[i];
-            if (spot.Enabled && !claimedIndices.Contains(i))
-            {
-                enabled.Add((i, spot));
-            }
-        }
-
-        if (enabled.Count == 0)
-        {
-            return null;
-        }
-
-        return enabled
-            .OrderByDescending(e => e.Spot.Priority)
-            .ThenBy(e => from.Distance2D(e.Spot.Origin))
-            .Select(e => e.Spot)
-            .First();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        uint territory = client.TerritoryType;
+        return config.Spots
+            .Where(spot => spot.Enabled
+                           && (spot.Territory == 0 || spot.Territory == territory)
+                           && !(claimedUntil.TryGetValue(spot, out DateTimeOffset until) && until > now))
+            .OrderByDescending(spot => spot.Priority)
+            .ThenBy(spot => from.Distance2D(spot.Origin))
+            .FirstOrDefault();
     }
 
     /// <summary>
@@ -212,8 +211,9 @@ public sealed class FarmerSpotSession(
             : pick.Position;
 
         currentArea = pick.Mob;
-        FarmSpot spot = new() { Name = MobData.GetDisplayName(pick.Mob, data) };
-        spot.SetOrigin(origin);
+        // Already filtered to this zone, so the North Horn suffix would only add noise.
+        FarmSpot spot = new() { Name = MobData.GetDisplayName(pick.Mob, data, string.Empty).Replace(" ()", string.Empty) };
+        spot.SetOrigin(origin, client.TerritoryType);
         return spot;
     }
 }

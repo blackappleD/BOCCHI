@@ -21,12 +21,10 @@ public static class ImGuiSectionHelper
         float row = ImGui.GetTextLineHeightWithSpacing() + ImGui.GetFrameHeightWithSpacing() + extraPerItem;
         float padding = ImGui.GetStyle().WindowPadding.Y * 2f;
         float minHeight = row + padding;
-        // Math.Clamp throws if min > max (tall rows + small maxHeight / high UI scale).
+        // Math.Clamp throws when min is above max, which happens with tall rows or a large UI scale.
         float height = Math.Clamp(itemCount * row + padding, minHeight, Math.Max(minHeight, maxHeight));
         return new BoundedListScope(id, height);
     }
-
-    public static BoundedListScope BoundedList(string id, float maxHeight = DefaultListHeight) => new(id, maxHeight);
 
     public readonly struct BoundedListScope : IDisposable
     {

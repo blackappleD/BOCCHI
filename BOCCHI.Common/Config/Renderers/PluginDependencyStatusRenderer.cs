@@ -10,7 +10,7 @@ using Dalamud.Interface.Components;
 using Dalamud.Plugin;
 using Ocelot.Config.Renderers;
 using Ocelot.Ipc.BossMod;
-using Ocelot.Ipc.Lifestream;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Ipc.RotationSolverReborn;
 using Ocelot.Ipc.VNavmesh;
 using Ocelot.Services.PluginStatus;
@@ -23,7 +23,7 @@ public sealed class PluginDependencyStatusRenderer(
     IPluginStatus pluginStatus,
     IVNavmeshIpc vnav,
     IBossModIpc bossMod,
-    ILifestreamIpc lifestream,
+    IMappingTheRealmIpc mtr,
     IKnightshopperIpc knightshopper,
     IGatherBuddyIpc gatherBuddy,
     IRotationSolverRebornIpc rsr,
@@ -34,8 +34,6 @@ public sealed class PluginDependencyStatusRenderer(
 {
     private const string StatusKey = "config.dependencies.fields.status";
 
-    private static readonly CombatAutorotationDisplay CombatDisplay = new();
-
     public bool Render(object target, PropertyInfo prop, PluginDependencyStatusAttribute attr, Type owner, ITranslator translator)
     {
         BocchiUi.MutedWrapped(T(translator, "intro"));
@@ -43,8 +41,8 @@ public sealed class PluginDependencyStatusRenderer(
 
         BocchiUi.SectionTitle(T(translator, "required"));
         ImGui.Spacing();
-        Draw("Travel (vnavmesh)", DependencyPlugins.VNavmesh, translator, VnavStatus);
-        Draw("Lifestream", DependencyPlugins.Lifestream, translator, (_, t) => IpcStatus(lifestream.IsAvailable, t));
+        Draw(T(translator, "vnavmesh_name"), DependencyPlugins.VNavmesh, translator, VnavStatus);
+        Draw("MappingTheRealm", DependencyPlugins.MappingTheRealm, translator, (_, t) => IpcStatus(mtr.IsAvailable, t));
 
         ImGui.Spacing();
         BocchiUi.SectionTitle(T(translator, "shopping"));
@@ -69,7 +67,7 @@ public sealed class PluginDependencyStatusRenderer(
         ImGui.Spacing();
         if (automator.CombatAutorotation.UsesCombatAutomation())
         {
-            BocchiUi.MutedWrapped(string.Format(T(translator, "using"), CombatDisplay.Display(automator.CombatAutorotation)));
+            BocchiUi.MutedWrapped(string.Format(T(translator, "using"), CombatAutorotationDisplay.Label(translator, automator.CombatAutorotation)));
         }
 
         BocchiUi.MutedWrapped(OptionalIntro(translator));
@@ -97,8 +95,8 @@ public sealed class PluginDependencyStatusRenderer(
 
     private string OptionalIntro(ITranslator translator)
     {
-        bool rsr = IsInstalled(CombatPluginPresence.RotationSolver);
-        bool bmr = IsInstalled("BossModReborn");
+        bool rsr = IsShown(CombatPluginPresence.RotationSolver);
+        bool bmr = IsShown("BossModReborn");
         string key = (rsr, bmr) switch
         {
             (true, true) => "optional_intro_rsr_bmr",
@@ -117,13 +115,23 @@ public sealed class PluginDependencyStatusRenderer(
         pluginStatus.IsInstalled(internalName)
         || (internalName == CombatPluginPresence.RotationSolver && rsr.IsAvailable);
 
+    // Upstream's IsShown, but counting installed (not only loaded) plugins like ShouldShowOptional.
+    private bool IsShown(string internalName) =>
+        IsInstalled(internalName)
+        || automator.CombatAutorotation switch
+        {
+            CombatAutorotation.RotationSolverReborn => internalName == CombatPluginPresence.RotationSolver,
+            CombatAutorotation.BossModReborn => internalName == "BossModReborn",
+            _ => false,
+        };
+
     private bool InUse(string internalName) => automator.CombatAutorotation switch
     {
         CombatAutorotation.WrathCombo => internalName == "WrathCombo"
-            || ((internalName is "BossMod" or "BossModReborn") && IsInstalled(internalName)),
+            || ((internalName is "BossMod" or "BossModReborn") && IsShown(internalName)),
         CombatAutorotation.RotationSolverReborn =>
             internalName == CombatPluginPresence.RotationSolver
-            || ((internalName is "BossMod" or "BossModReborn") && IsInstalled(internalName)),
+            || ((internalName is "BossMod" or "BossModReborn") && IsShown(internalName)),
         CombatAutorotation.BossMod => internalName == "BossMod",
         CombatAutorotation.BossModReborn => internalName == "BossModReborn",
         _ => false,
@@ -266,13 +274,7 @@ public sealed class PluginDependencyStatusRenderer(
             return (T(translator, "ready"), true, false);
         }
 
-        var (label, ok, pending) = ipc.Invoke(internalName, translator);
-        if (!ok && loaded)
-        {
-            return (T(translator, "ready"), true, false);
-        }
-
-        return (label, ok, pending);
+        return ipc.Invoke(internalName, translator);
     }
 
     /// <summary>

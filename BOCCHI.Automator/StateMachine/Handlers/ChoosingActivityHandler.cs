@@ -50,6 +50,7 @@ public class ChoosingActivityHandler
         }
 
         if (buffConfig.ShouldAutomateBuffs
+            && DateTime.UtcNow >= ApplyingBuffsHandler.RetryAfterUtc
             && buffs.ShouldRefreshAny()
             && zones.GetZone().GetNearbyKnowledgeCrystals().Any())
         {
@@ -186,12 +187,7 @@ public class ChoosingActivityHandler
             return SkipPreposition("no pot spawn predicted yet");
         }
 
-        if (!PotsOnly && !fatesConfig.IsPotFallbackGatingEnabled(
-                (uint)cycle.PredictedNextPotFateId,
-                automatorConfig.ShouldDoFates,
-                automatorConfig.PreferPotFates,
-                automatorConfig.ShouldFarmPotChests,
-                automatorConfig.ShouldPrepositionToPots))
+        if (!PotsOnly && !fatesConfig.IsPotFallbackGatingEnabled(cycle, automatorConfig))
         {
             return SkipPreposition(
                 $"pot FATE {cycle.PredictedNextPotFateId} is not an allowed FATE "

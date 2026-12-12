@@ -28,18 +28,20 @@ public sealed class BocchiLogEntry
 
 public interface IBocchiLogBuffer
 {
+    int Version { get; }
+
     IReadOnlyList<BocchiLogEntry> Snapshot();
 
     void Append(BocchiLogLevel level, string message);
 
     void Clear();
 
-    string FormatAllForClipboard(string header);
+    string FormatAll(string header);
 }
 
-public interface IBocchiLogClipboard
+public interface IBocchiReport
 {
-    void CopyAll(bool announceInChat = false);
+    void Save();
 }
 
 public sealed class BocchiLogBuffer : IBocchiLogBuffer
@@ -53,6 +55,17 @@ public sealed class BocchiLogBuffer : IBocchiLogBuffer
     private readonly List<BocchiLogEntry> logs = [];
 
     private readonly Dictionary<string, BocchiLogEntry> recent = new(StringComparer.Ordinal);
+
+    private readonly Func<DateTime> clock;
+
+    public BocchiLogBuffer(Func<DateTime>? now = null)
+    {
+        clock = now ?? (() => DateTime.Now);
+    }
+
+    private int version;
+
+    public int Version => Volatile.Read(ref version);
 
     public IReadOnlyList<BocchiLogEntry> Snapshot()
     {
@@ -69,11 +82,12 @@ public sealed class BocchiLogBuffer : IBocchiLogBuffer
             return;
         }
 
-        DateTime now = DateTime.Now;
+        DateTime now = clock();
         string key = $"{(int)level}|{message}";
 
         lock (gate)
         {
+            version++;
             if (recent.TryGetValue(key, out BocchiLogEntry? recentEntry))
             {
                 if (now - recentEntry.LastOccurrence <= ConsolidationWindow)
@@ -122,12 +136,13 @@ public sealed class BocchiLogBuffer : IBocchiLogBuffer
     {
         lock (gate)
         {
+            version++;
             logs.Clear();
             recent.Clear();
         }
     }
 
-    public string FormatAllForClipboard(string header)
+    public string FormatAll(string header)
     {
         var sb = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(header))

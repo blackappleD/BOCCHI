@@ -1,3 +1,5 @@
+using BOCCHI.Common.Services.Paths;
+using Ocelot.Ipc.MappingTheRealm;
 using BOCCHI.Automator.Data;
 using BOCCHI.Automator.Services;
 using BOCCHI.Common.Config;
@@ -6,6 +8,7 @@ using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.SupportJobs;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
+using BOCCHI.Treasure.Services;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -13,7 +16,6 @@ using Dalamud.Plugin.Services;
 using ECommons.Throttlers;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using Ocelot.Extensions;
-using Ocelot.Pathfinding.Extensions;
 using Ocelot.Services.Logger;
 using Ocelot.Services.Pathfinding;
 using Ocelot.States.Score;
@@ -33,14 +35,19 @@ public class TriagingHandler
     ISupportJobFactory supportJobs,
     ISupportJobChanger changer,
     IPathfinder pathfinder,
+    MappingTheRealmTrips trips,
     ILogger<TriagingHandler> logger
 ) : ScoreStateHandler<AutomatorState, StatePriority>(AutomatorState.Triaging)
 {
+    private readonly MappingTheRealmTrip trip = trips.Create("Triage::Corpse");
+
     private static readonly TimeSpan JobSwapSettle = TimeSpan.FromSeconds(5);
 
     private static readonly TimeSpan SessionTimeout = TimeSpan.FromSeconds(90);
 
     private DateTimeOffset sessionStartedUtc = DateTimeOffset.MinValue;
+
+    private readonly HashSet<ulong> unreachable = [];
 
     private SupportJobId raiseJob = SupportJobId.PhantomChemist;
 
@@ -61,8 +68,7 @@ public class TriagingHandler
 
         if (memory.TryRemember<TriagingMemory>(out TriagingMemory _))
         {
-            // Stay Critical through combat so Returning's VeryHigh latch cannot steal the session
-            // mid-raise (Vertigo: status "Returning to camp" while standing still after a FATE).
+            // Must stay Critical in combat, or Returning interrupts the raise.
             return StatePriority.Critical;
         }
 
@@ -84,6 +90,8 @@ public class TriagingHandler
     {
         base.Enter();
         sessionStartedUtc = DateTimeOffset.UtcNow;
+        unreachable.Clear();
+        trip.Cancel();
         pathfinder.Stop();
         memory.TryAdd<TriagingMemory>();
 
@@ -132,6 +140,12 @@ public class TriagingHandler
 
         if (conditions[ConditionFlag.InCombat])
         {
+            if (KnowledgeThreat.CanFightAggro(objects))
+            {
+                logger.Info("Triage Mode: attacked by an enemy you can fight — stopping to fight first");
+                FinishTriage();
+            }
+
             return;
         }
 
@@ -145,7 +159,7 @@ public class TriagingHandler
             return;
         }
 
-        IPlayerCharacter? corpse = RaiseableCorpses.FindNearest(objects);
+        IPlayerCharacter? corpse = RaiseableCorpses.FindNearest(objects, unreachable);
         if (corpse == null)
         {
             logger.Info("Triage Mode: done — restoring job then Return");
@@ -170,17 +184,21 @@ public class TriagingHandler
 
         if (distance > RaiseableCorpses.CastRangeYalms)
         {
-            if (pathfinder.IsIdle())
+            // MTR ignores a second request for the same body, and triage then stood still until its timeout.
+            if (trip.Failed && trip.Target.Distance2D(corpse.Position) <= 2f)
             {
-                pathfinder.PathfindAndMoveTo(new(corpse.Position)
-                {
-                    DistanceThreshold = RaiseableCorpses.CastRangeYalms - 2f,
-                    ShouldSnapToFloor = true
-                });
+                logger.Info("Triage Mode: cannot reach a fallen player — trying the next one");
+                unreachable.Add(corpse.GameObjectId);
+                trip.Cancel();
+                return;
             }
+
+            trip.Go(corpse.Position, RaiseableCorpses.CastRangeYalms - 2f, MovementOptions.OnFoot);
 
             return;
         }
+
+        trip.Cancel();
 
         pathfinder.Stop();
         targetManager.Target = corpse;
@@ -220,6 +238,7 @@ public class TriagingHandler
 
     private void FinishTriage()
     {
+        trip.Cancel();
         pathfinder.Stop();
         TriageSession.Clear(memory);
     }

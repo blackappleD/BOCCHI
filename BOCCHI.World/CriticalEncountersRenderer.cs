@@ -64,6 +64,7 @@ public class CriticalEncountersRenderer
             if (showActions)
             {
                 ActivitySnapshotRenderer.RenderCompactWithActions(
+                    translator,
                     navigation,
                     criticalEncounter.Name,
                     details,
@@ -133,5 +134,5 @@ public class CriticalEncountersRenderer
             _ => state.ToString(),
         };
 
-    public bool ShouldRender() => uiConfig.ShowWorldSection;
+    public bool ShouldRender() => true;
 }

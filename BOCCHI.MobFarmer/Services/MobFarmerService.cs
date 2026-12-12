@@ -48,6 +48,8 @@ public class MobFarmerService
 
     private bool gatheringAiOn;
 
+    private bool wasDown;
+
     private IStateMachine<FarmerPhase> StateMachine => stateMachine ??= stateMachineFactory();
 
     public bool Running { get; private set; }
@@ -56,7 +58,7 @@ public class MobFarmerService
 
     public FarmerYieldReason YieldReason { get; private set; }
 
-    public Vector3 StartingPoint { get; private set; }
+    public Vector3 StartingPoint => spots.Origin;
 
     public Vector3? StackPoint => spots.StackPoint;
 
@@ -79,7 +81,7 @@ public class MobFarmerService
                 return false;
             }
 
-            // Never yield mid-pull — the yielded mode doesn't fight, so we'd stand there and get hit.
+            // Never hand over mid-pull: the other mode doesn't fight, so you stand there and get hit.
             if (scanner.InCombat.Any() || conditions[ConditionFlag.InCombat])
             {
                 return false;
@@ -124,7 +126,6 @@ public class MobFarmerService
         }
 
         spots.Begin();
-        StartingPoint = spots.Origin;
         combat.Prepare();
         loggedPhase = Phase;
         logger.Info("Mob Farmer started at {Spot}", spots.Name ?? "where you are standing");
@@ -165,16 +166,6 @@ public class MobFarmerService
         combat.Prepare();
     }
 
-    public void Render()
-    {
-        if (!Running)
-        {
-            return;
-        }
-
-        StateMachine.Render();
-    }
-
     public void Update()
     {
         scanner.Update();
@@ -195,6 +186,37 @@ public class MobFarmerService
         if (Suspended)
         {
             return;
+        }
+
+        if (conditions[ConditionFlag.Unconscious])
+        {
+            if (!wasDown)
+            {
+                wasDown = true;
+                pathfinder.Stop();
+                combat.Disable();
+                gatheringAiOn = false;
+                logger.Info("Mob Farmer: you are down, waiting");
+            }
+
+            return;
+        }
+
+        if (wasDown)
+        {
+            wasDown = false;
+            if (StateMachine is FlowStateMachine<FarmerPhase> flow)
+            {
+                flow.Reset();
+            }
+
+            spots.RequireApproachIfAway();
+            logger.Info("Mob Farmer: back up, heading to {Spot}", spots.Name ?? "the spot");
+        }
+
+        if (combat.RetryPrepare())
+        {
+            logger.Info("Mob Farmer: combat plugin is loaded now — starting the rotation");
         }
 
         if (TickDodge())
@@ -230,9 +252,14 @@ public class MobFarmerService
             logger.Debug("Mob Farmer: rotation off until the fight");
         }
 
+        // Only between pulls: moving the area during a pull drifts it until early pulls give up the chase.
+        if (Phase is FarmerPhase.Waiting or FarmerPhase.Buffing)
+        {
+            spots.FollowPlayer();
+        }
+
         if (Phase == FarmerPhase.Waiting && spots.TickClaimed(scanner))
         {
-            StartingPoint = spots.Origin;
             pathfinder.Stop();
             logger.Info("Mob Farmer: spot claimed by other players — moving to {Spot}", spots.Name ?? "the next spot");
         }

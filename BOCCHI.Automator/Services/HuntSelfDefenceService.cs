@@ -17,6 +17,7 @@ public sealed class HuntSelfDefenceService
     ICondition conditions,
     IObjectTable objects,
     AutomatorConfig config,
+    TreasureConfig treasureConfig,
     AutoRotationController rotation,
     IPathfinder pathfinder,
     ILogger<HuntSelfDefenceService> logger
@@ -28,11 +29,13 @@ public sealed class HuntSelfDefenceService
 
     private bool ownsRotation;
 
+    private int ownedGeneration;
+
     public bool Defending { get; private set; }
 
     public void Update()
     {
-        // Illegal Mode's own hunt hands the fight to Illegal Mode instead (IllegalModeTreasureFillerService).
+        // Illegal Mode's own hunt hands the fight to Illegal Mode instead.
         bool treasure = hunter.Running && !hunter.ManagedByIllegalModeFiller;
         bool carrot = carrots.Running;
         if (!treasure && !carrot)
@@ -64,6 +67,7 @@ public sealed class HuntSelfDefenceService
         }
 
         if (!chased
+            || !treasureConfig.FightEnemiesYouCannotOutrun
             || !config.CombatAutorotation.UsesCombatAutomation()
             || (treasure ? hunter.Paused : carrots.Paused))
         {
@@ -81,11 +85,12 @@ public sealed class HuntSelfDefenceService
             carrots.Pause();
         }
 
-        // Pots & Treasure keeps its own rotation session prepared; tearing that down would leave its FATEs without one.
+        // Pots & Treasure has its own rotation ready; tearing that down would leave its FATEs without one.
         ownsRotation = !rotation.IsPrepared;
         if (ownsRotation)
         {
             rotation.PrepareForIllegalMode();
+            ownedGeneration = rotation.SessionGeneration;
         }
 
         logger.Info(
@@ -105,7 +110,8 @@ public sealed class HuntSelfDefenceService
 
         Defending = false;
         rotation.DisableAi();
-        if (ownsRotation)
+        // Another mode may use this rotation by now; tearing it down would leave that mode without one.
+        if (ownsRotation && rotation.SessionGeneration == ownedGeneration)
         {
             rotation.TeardownForIllegalMode();
         }

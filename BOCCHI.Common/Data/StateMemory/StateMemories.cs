@@ -266,7 +266,7 @@ public sealed class PotChestFarmMemory
 
     public bool HasOpenedChest { get; set; }
 
-    // After the first chest the leftover spots belong to the first pot; the second-chance spots are a different list.
+    // After the first chest the leftover spots are the first pot's; the second chest has its own list.
     public void DropFirstPotCandidates()
     {
         if (HasOpenedChest && !OnRerollPool)
@@ -347,6 +347,8 @@ public sealed class GoalPathStepMemory(IGoal goal, IPathCalculator calculator, b
 
     public bool RoutingFailed => routingFailed && pathStepTask == null;
 
+    public Exception? PlanError { get; private set; }
+
     public bool IsValid => pathStepTask != null || PathSteps.Count != 0 || emptyPlan || routingFailed;
 
     public void Update()
@@ -373,35 +375,13 @@ public sealed class GoalPathStepMemory(IGoal goal, IPathCalculator calculator, b
             routingFailed = true;
             emptyPlan = false;
             PathSteps = [];
+            PlanError = pathStepTask.Exception?.GetBaseException();
         }
 
         pathStepTask = null;
     }
 
     public IPathStep? GetNextPathStep() => PathSteps.Count > 0 && PathSteps.TryPeek(out IPathStep? step) ? step : null;
-
-    public bool IsApproachingAethernetTeleport()
-    {
-        if (PathSteps.Count == 0)
-        {
-            return false;
-        }
-
-        using IEnumerator<IPathStep> e = PathSteps.GetEnumerator();
-        if (!e.MoveNext())
-        {
-            return false;
-        }
-
-        if (e.Current.Kind == PathStepKind.Teleport)
-        {
-            return true;
-        }
-
-        return e.Current.Kind == PathStepKind.Pathfind
-               && e.MoveNext()
-               && e.Current.Kind == PathStepKind.Teleport;
-    }
 
     public void DequeuePathStep()
     {

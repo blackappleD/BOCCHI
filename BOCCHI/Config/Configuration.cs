@@ -5,7 +5,7 @@ namespace BOCCHI.Config;
 
 public class Configuration : IConfiguration
 {
-    public const int CurrentVersion = 24;
+    public const int CurrentVersion = 27;
 
     [ConfigHidden] public int Version { get; set; } = CurrentVersion;
 
@@ -18,8 +18,6 @@ public class Configuration : IConfiguration
     public LogsConfig LogsConfig { get; set; } = new();
 
     public AutomatorConfig AutomatorConfig { get; set; } = new();
-
-    public MovementConfig MovementConfig { get; set; } = new();
 
     public BuffConfig BuffConfig { get; set; } = new();
 

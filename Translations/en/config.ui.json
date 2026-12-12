@@ -3,72 +3,42 @@
   "tooltip": "Language, which tabs and trackers to show, and chat messages.",
   "sections": {
     "general": "General",
-    "trackers": "Trackers",
-    "events": "Reward icons",
-    "panels": "Tabs",
-    "chat": "Chat"
+    "trackers": "Trackers"
   },
   "fields": {
     "language": {
-      "label": "Language"
+      "label": "Language",
+      "tooltip": "Automatic uses Dalamud's language. Korean and Chinese appear in this list when Dalamud itself is set to them.",
+      "options": {
+        "automatic": "Automatic"
+      }
     },
     "open_on_occult_crescent_entry": {
       "label": "Open BOCCHI on Occult Crescent entry"
     },
-    "use_bocchi_theme": {
-      "label": "Use BOCCHI theme",
-      "tooltip": "Draw BOCCHI's windows in its navy and gold colours. Turn off to use your Dalamud colours."
-    },
     "show_experience_tracker": {
       "label": "Show experience tracker"
-    },
-    "show_experience_tracker_graph": {
-      "label": "Show experience graph"
     },
     "show_currency_tracker": {
       "label": "Show currency tracker"
     },
-    "show_currency_tracker_graph": {
-      "label": "Show currency graph"
+    "show_tracker_graphs": {
+      "label": "Show tracker graphs"
     },
     "show_active_treasure_tracker": {
       "label": "Show active bronze / silver",
       "tooltip": "Show how many bronze and silver coffers are left when you hover the tracker line. The numbers update when Treasure Sight is used."
     },
-    "show_world_section": {
-      "label": "Show the World tab (FATEs and CEs)"
-    },
-    "show_demiatma_drops": {
-      "label": "Show demiatma drops (South Horn)",
-      "tooltip": "Green border: you still need it.\nRed border: you already have 3."
-    },
-    "show_note_drops": {
-      "label": "Show field note drops"
-    },
-    "show_soul_shard_drops": {
-      "label": "Show soul shard drops (South Horn)"
-    },
     "show_buff_section": {
       "label": "Show Apply Buffs button"
-    },
-    "show_automation_section": {
-      "label": "Show the Illegal Mode tab"
-    },
-    "show_completionist_section": {
-      "label": "Show Completionist"
-    },
-    "show_mob_farmer_section": {
-      "label": "Show the Mob Farmer tab"
-    },
-    "show_pots_treasure_section": {
-      "label": "Show the Pots & Treasure tab"
-    },
-    "show_treasure_section": {
-      "label": "Show the Treasure Hunter tab"
     },
     "show_bocchi_chat_prefix": {
       "label": "Show BOCCHI chat messages",
       "tooltip": "Print BOCCHI's messages in your chat, marked [BOCCHI]. The message of the day always shows."
+    },
+    "show_reward_icons": {
+      "label": "Show reward icons",
+      "tooltip": "Demiatma, field note and soul shard icons in the FATE and CE lists."
     }
   }
 }

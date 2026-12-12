@@ -4,7 +4,6 @@ using BOCCHI.Common.Data.SupportJobs;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Extensions;
 using BOCCHI.Common.Services;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using Ocelot.States.Flow;
 
@@ -43,7 +42,7 @@ public abstract class BaseHandler
             return BuffState.ChoosingBuffToApply;
         }
 
-        // Don't gate on CanCast — mounted at crystal with a blocked dismount soft-locks.
+        // Don't check CanCast here: mounted at the crystal, it gets stuck.
         if (DismountAssist.TryDismount(conditions))
         {
             return null;

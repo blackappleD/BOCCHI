@@ -1,5 +1,4 @@
 using BOCCHI.Common.Data.CriticalEncounters;
-using BOCCHI.Common.Data.Zones.Graph;
 using BOCCHI.Common.Services;
 using Ocelot.Extensions;
 using System.Numerics;
@@ -8,8 +7,6 @@ namespace BOCCHI.Common.Data.Zones;
 
 public static class NavigationConstants
 {
-    public const float MaxDirectWalkDistance = 80f;
-
     public const float ReturnCost = 40f;
 
     public const float AethernetHopCost = 50f;
@@ -23,6 +20,8 @@ public static class NavigationConstants
     public const float EventApproachJitter = 50f;
 
     public const float EventArrivalRadius = 5f;
+
+    public const float FateRetryArrivalRadius = 15f;
 
     public const float FateAiHandoffRange = 25f;
 
@@ -208,22 +207,22 @@ public static class NavigationApproach
         return center + new Vector3(MathF.Cos(angle) * dist, 0f, MathF.Sin(angle) * dist);
     }
 
-    public static Vector3 ResolveActivityApproach(Node goal, Vector3 from)
+    public static Vector3 ResolveActivityApproach(
+        Vector3 goal,
+        Vector3 from,
+        float ceCombatRadius = 0f,
+        ActivityAreaShape ceShape = ActivityAreaShape.Circle,
+        float ceStandRadius = 0f)
     {
-        if (goal.Type == NodeType.CriticalEncounter
-            && goal.Metadata is ActivityNodeMetadata { CombatRadius: > 0 } meta)
+        if (ceCombatRadius > 0f)
         {
-            float radius = meta.CombatRadius > CriticalEncounter.MaxRegistrationRadius
+            float radius = ceCombatRadius > CriticalEncounter.MaxRegistrationRadius
                 ? CriticalEncounter.FallbackRegistrationRadius
-                : meta.CombatRadius;
-            return GetCriticalEncounterApproachPosition(
-                goal.Position,
-                radius,
-                meta.AreaShape,
-                meta.StandRadius);
+                : ceCombatRadius;
+            return GetCriticalEncounterApproachPosition(goal, radius, ceShape, ceStandRadius);
         }
 
-        return GetEventPosition(goal.Position, from);
+        return GetEventPosition(goal, from);
     }
 
     public static bool TryResolveCriticalEncounterApproach(
@@ -244,10 +243,7 @@ public static class NavigationApproach
                 continue;
             }
 
-            if (geometry?.TryResolveForAuthored(
-                    (ushort)candidate.Id,
-                    candidate.Position,
-                    out _) is not { Radius: > 0 } area)
+            if (geometry?.TryGet((ushort)candidate.Id, out _) is not { } area)
             {
                 continue;
             }
@@ -295,7 +291,10 @@ public static class NavigationApproach
         float range = NavigationConstants.PotPrepositionMinRadius
                       + Random.Shared.NextSingle()
                       * (NavigationConstants.PotPrepositionMaxRadius - NavigationConstants.PotPrepositionMinRadius);
-        float angle = Random.Shared.NextSingle() * MathF.PI * 2f;
+
+        // Stay on your own side: a random angle sent you across the pot.
+        float towardYou = dist > 0.1f ? MathF.Atan2(from.Z - potCenter.Z, from.X - potCenter.X) : Random.Shared.NextSingle() * MathF.PI * 2f;
+        float angle = towardYou + (Random.Shared.NextSingle() - 0.5f) * (MathF.PI / 3f);
 
         return potCenter + new Vector3(MathF.Cos(angle) * range, 0f, MathF.Sin(angle) * range);
     }

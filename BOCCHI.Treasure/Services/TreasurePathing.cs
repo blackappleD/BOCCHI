@@ -46,8 +46,7 @@ public static class TreasurePathing
             return true;
         }
 
-        // No polygon near the authored altitude. Same-floor only — using the player's Y while they
-        // stand under an island would snap the pad 50y down and loop (#201).
+        // Same floor only: under an island this snapped the spot 50 y down and looped.
         if (MathF.Abs(pathable.Y - playerY) <= MaxSnapDeltaY)
         {
             Vector3 atPlayerAltitude = pathable with { Y = playerY };
@@ -86,22 +85,7 @@ public static class TreasurePathing
         seed.Distance2D(snapped) <= SnapExtentXZ * 1.5f
         && MathF.Abs(seed.Y - snapped.Y) <= MaxSnapDeltaY;
 
-    private static bool TrySnap(IVNavmeshIpc vnav, Vector3 seed, out Vector3 snapped)
-    {
-        snapped = seed;
-        if (!vnav.TryFindPointOnMesh(seed, SnapExtentXZ, SnapExtentY, out Vector3 onMesh))
-        {
-            return false;
-        }
-
-        if (vnav.TryFindPointOnFloor(onMesh, SnapExtentXZ, out Vector3 floored)
-            && IsNearSeed(seed, floored))
-        {
-            snapped = floored;
-            return true;
-        }
-
-        snapped = onMesh;
-        return true;
-    }
+    // Not PointOnFloor: it can return ground far outside its box, and pot trips ended up to 11 y off.
+    private static bool TrySnap(IVNavmeshIpc vnav, Vector3 seed, out Vector3 snapped) =>
+        vnav.TryFindPointOnMesh(seed, SnapExtentXZ, SnapExtentY, out snapped);
 }

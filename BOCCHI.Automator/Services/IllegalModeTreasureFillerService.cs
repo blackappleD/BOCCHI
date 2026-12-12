@@ -165,7 +165,7 @@ public class IllegalModeTreasureFillerService
     {
         if (TriageSession.IsActive(memory))
         {
-            PauseHuntForYield("triage");
+            PauseHuntForYield();
             return;
         }
 
@@ -180,7 +180,7 @@ public class IllegalModeTreasureFillerService
         }
         if (ShouldDeferToPotChestFarm())
         {
-            PauseHuntForYield("pot chest farm");
+            PauseHuntForYield();
             return;
         }
 
@@ -191,7 +191,7 @@ public class IllegalModeTreasureFillerService
 
         if (ShouldYieldHuntForImminentPot())
         {
-            PauseHuntForYield("pot");
+            PauseHuntForYield();
             if (EzThrottler.Throttle("IllegalModeMapHuntYieldPot", 60000))
             {
                 logger.Info(
@@ -216,7 +216,7 @@ public class IllegalModeTreasureFillerService
         {
             if (ShouldPauseForCurrentActivity())
             {
-                PauseHuntForYield("activity");
+                PauseHuntForYield();
                 return;
             }
 
@@ -238,7 +238,7 @@ public class IllegalModeTreasureFillerService
             return;
         }
 
-        bool startableMatch = HasStartableYieldTarget(out string kind);
+        bool startableMatch = HasStartableYieldTarget(out _);
         if (hunter.Paused && !startableMatch)
         {
             EnterHuntPhase(fromSurvey: false);
@@ -342,7 +342,7 @@ public class IllegalModeTreasureFillerService
             return false;
         }
 
-        // CE open mid-pull: wait until combat clears so Pause does not soft-stop / dismount under aggro.
+        // Wait until combat ends: pausing the hunt mid-fight dismounts you among enemies.
         if (kind == "CE" && conditions[ConditionFlag.InCombat])
         {
             if (EzThrottler.Throttle("IllegalModeMapHuntYieldCombat", 60000))
@@ -353,7 +353,7 @@ public class IllegalModeTreasureFillerService
             return false;
         }
 
-        PauseHuntForYield(kind);
+        PauseHuntForYield();
         if (EzThrottler.Throttle("IllegalModeMapHuntYield", 60000))
         {
             logger.Info("Illegal Mode: pausing treasure hunt — {Kind} available", kind);
@@ -374,11 +374,12 @@ public class IllegalModeTreasureFillerService
                 logger.Info("Illegal Mode: pausing treasure hunt — you are down");
             }
 
-            PauseHuntForYield("death");
+            PauseHuntForYield();
             return true;
         }
 
         bool stillChased = outrun.Update(conditions[ConditionFlag.InCombat], DateTimeOffset.UtcNow)
+                           && treasureConfig.FightEnemiesYouCannotOutrun
                            && automatorConfig.CombatAutorotation.UsesCombatAutomation()
                            && (defendingHunt || !hunter.Paused);
         if (!stillChased)
@@ -398,7 +399,7 @@ public class IllegalModeTreasureFillerService
                 KnowledgeThreat.TryGetPlayerForayLevel(objects)?.ToString() ?? "?");
         }
 
-        PauseHuntForYield("combat");
+        PauseHuntForYield();
         return true;
     }
 
@@ -413,14 +414,13 @@ public class IllegalModeTreasureFillerService
         memory.Forget<TreasureHuntSelfDefenceMemory>();
     }
 
-    private void PauseHuntForYield(string reason)
+    private void PauseHuntForYield()
     {
         if (!hunter.Paused)
         {
             // Yield happened — the pad gets a fresh finishing hold after resume.
             finishingCofferHoldNodeId = null;
             hunter.Pause();
-            logger.Debug("Illegal Mode: paused treasure hunt for {Reason}", reason);
         }
 
         automator.SetSuspendedForTreasure(false);
@@ -801,7 +801,7 @@ public class IllegalModeTreasureFillerService
     {
         if (ShouldDeferToPotChestFarm())
         {
-            PauseHuntForYield("pot chest farm");
+            PauseHuntForYield();
             return;
         }
 
@@ -835,14 +835,14 @@ public class IllegalModeTreasureFillerService
             hadFillerHunt = true;
             if (fromSurvey && tracker.CountInitialised)
             {
-                logger.Info(
+                logger.Debug(
                     "Illegal Mode: started automatic treasure hunt (survey {Silver} silver, {Bronze} bronze)",
                     tracker.SilverChests,
                     tracker.BronzeChests);
             }
             else
             {
-                logger.Info("Illegal Mode: started automatic treasure hunt from built-in map (no Treasure Sight)");
+                logger.Debug("Illegal Mode: started automatic treasure hunt from built-in map (no Treasure Sight)");
             }
 
             return;

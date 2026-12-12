@@ -23,6 +23,7 @@ public class PotsTreasureService
     IAutomatorContext context,
     IAutomatorMemory memory,
     ITreasureHunter hunter,
+    ICarrotHunter carrotHunter,
     IPotCycleTracker potCycle,
     IFateRepository fates,
     IZoneProvider zones,
@@ -51,13 +52,16 @@ public class PotsTreasureService
 
     private uint ensuredPotFateId;
 
+    private bool huntCarrots;
+
+    private bool carrotsTried;
+
     public bool Running => context.IsPotsAndTreasure;
 
     public bool Paused { get; private set; }
 
     public bool ManagedByMobFarmer { get; private set; }
 
-    /// <summary>Farmer timed hunt: keep hunting (with pot interrupts) until one hunt finishes.</summary>
     private bool managedIncludeHunt;
 
     private bool managedHuntStarted;
@@ -80,7 +84,7 @@ public class PotsTreasureService
         managedHuntStarted = false;
     }
 
-    public void Toggle()
+    public void Toggle(bool carrots = false)
     {
         if (Running)
         {
@@ -109,12 +113,13 @@ public class PotsTreasureService
         }
 
         automator.TogglePotsAndTreasure();
+        huntCarrots = carrots;
         hunter.ManagedByPotsTreasure = true;
         ResetTreasureLoop();
         Paused = false;
         Phase = PotsTreasurePhase.DoingPots;
         ManagedByMobFarmer = false;
-        logger.Info("Pots & Treasure mode started");
+        logger.Info("Pots & Treasure mode started (carrots={Carrots})", carrots);
     }
 
     public bool StartManagedFromFarmer()
@@ -161,7 +166,6 @@ public class PotsTreasureService
 
         if (Running && !ManagedByMobFarmer)
         {
-            // Standalone P&T already on — do not hijack.
             return false;
         }
 
@@ -270,7 +274,7 @@ public class PotsTreasureService
             return;
         }
 
-        // Leave OC: Automator.Update also turns the mode off; do not Toggle here (race flips it back on).
+        // Don't Toggle here: Automator also turns the mode off when you leave, and the second one turns it back on.
         if (!zones.GetZone().IsOccultCrescentZone())
         {
             SoftPauseMovement();
@@ -316,7 +320,11 @@ public class PotsTreasureService
             return;
         }
 
-        bool needPots = NeedsPotWork();
+        // A used Fortune Carrot is lost if its chest isn't opened before leaving.
+        bool carrotInUse = Phase == PotsTreasurePhase.HuntingCarrots
+                           && !carrotHunter.Paused
+                           && carrotHunter.Phase is CarrotHuntPhase.UsingItem or CarrotHuntPhase.WaitingForBunny or CarrotHuntPhase.OpeningBunny;
+        bool needPots = !carrotInUse && NeedsPotWork();
         if (needPots)
         {
             EnterPotPhase();
@@ -342,7 +350,16 @@ public class PotsTreasureService
             hunter.Pause();
         }
 
+        PauseCarrots();
         automator.SoftStopPathfinding();
+    }
+
+    private void PauseCarrots()
+    {
+        if (huntCarrots && carrotHunter.Running && !carrotHunter.Paused)
+        {
+            carrotHunter.Pause();
+        }
     }
 
     private void EnterPotPhase()
@@ -356,6 +373,9 @@ public class PotsTreasureService
             hunter.Pause();
             logger.Debug("Pots & Treasure: paused hunt for pot window");
         }
+
+        PauseCarrots();
+        carrotsTried = false;
 
         if (leavingHunt)
         {
@@ -451,7 +471,6 @@ public class PotsTreasureService
             return;
         }
 
-        // One hunt finished (after optional pot interrupts) — back to Mob Farmer.
         logger.Debug("Pots & Treasure: farmer timed hunt finished — ending yield");
         StopManagedFromFarmer();
     }
@@ -464,6 +483,12 @@ public class PotsTreasureService
 
         if (!hunter.IsVnavReady)
         {
+            return;
+        }
+
+        if (huntCarrots && HuntCarrots())
+        {
+            Phase = PotsTreasurePhase.HuntingCarrots;
             return;
         }
 
@@ -490,8 +515,41 @@ public class PotsTreasureService
         }
     }
 
+    private bool HuntCarrots()
+    {
+        if (carrotsTried)
+        {
+            if (carrotHunter.Paused)
+            {
+                carrotHunter.Resume();
+            }
+
+            return carrotHunter.Running;
+        }
+
+        carrotsTried = true;
+        if (!carrotHunter.StartManaged())
+        {
+            return false;
+        }
+
+        // Self-defence only watches one hunt; a paused Treasure Hunt would leave the carrot hunt undefended.
+        if (hunter.Running)
+        {
+            hunter.Toggle();
+        }
+
+        return true;
+    }
+
     private void StopHuntSession()
     {
+        if (huntCarrots && carrotHunter.Running)
+        {
+            carrotHunter.Toggle();
+        }
+
+        huntCarrots = false;
         automator.SetSuspendedForTreasure(false);
         hunter.ManagedByPotsTreasure = false;
         if (hunter.Running)
@@ -535,28 +593,12 @@ public class PotsTreasureService
             return true;
         }
 
-        IZone zone = zones.GetZone();
-        if (fates.Snapshot().Any(f => zone.IsPotFate(f.Id.Value)))
-        {
-            return true;
-        }
-
-        PotCycleSnapshot cycle = potCycle.Snapshot;
-        if (cycle.CurrentActivePotFateId != 0)
-        {
-            return true;
-        }
-
-        if (!cycle.HasPredictedNextPot)
-        {
-            return false;
-        }
-
-        return PotFallbackWindow.ShouldPreposition(
-            cycle,
+        return PotFallbackWindow.PotWorkDue(
+            zones.GetZone(),
+            fates.Snapshot(),
+            potCycle.Snapshot,
             DateTimeOffset.UtcNow,
-            potsConfig.PotSpawnLeadMinutes,
-            potFarmingEnabled: true);
+            potsConfig.PotSpawnLeadMinutes);
     }
 
     private void CaptureFinishedTreasureHunt()
@@ -600,5 +642,6 @@ public class PotsTreasureService
         forceTreasureUntil = DateTimeOffset.MinValue;
         huntWasRunning = false;
         ensuredPotFateId = 0;
+        carrotsTried = false;
     }
 }

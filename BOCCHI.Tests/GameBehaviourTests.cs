@@ -1,22 +1,32 @@
+using System.Numerics;
+using BOCCHI.Common.Services.Paths;
+using BOCCHI.Common.Data.CriticalEncounters;
+using BOCCHI.Common.Data.Goals;
 using BOCCHI.Automator.Data;
 using BOCCHI.Automator.Services;
+using BOCCHI.Automator.Services.Goals;
 using BOCCHI.Automator.Services.Paths;
+using BOCCHI.Automator.Services.PotTreasure;
 using BOCCHI.Automator.StateMachine.Handlers;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Fates;
+using BOCCHI.Common.Data.MobFarmer;
+using BOCCHI.Common.Data.Paths;
 using BOCCHI.Common.Data.StateMemory;
 using BOCCHI.Common.Data.Zones;
-using BOCCHI.Common.Data.Zones.Graph.Traversal;
 using BOCCHI.Common.Services;
 using BOCCHI.Fates.Services;
 using BOCCHI.MobFarmer.Data;
 using BOCCHI.MobFarmer.Services;
+using BOCCHI.Treasure.Services;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Fates;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin.Services;
 using Ocelot.Ipc.VNavmesh;
+using Ocelot.Extensions;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Services.Data;
 using Ocelot.Services.Pathfinding;
 using Ocelot.Services.PlayerState;
@@ -27,10 +37,8 @@ using Xunit;
 
 namespace BOCCHI.Tests;
 
-// The behaviours that live inside game-facing code, run against stand-ins for the game.
 public class GameBehaviourTests
 {
-    // Discord (croizat): a mob dragged to a pot / CE waiting spot killed you while you waited.
     [Fact]
     public void AMobThatFollowsYouToAWaitingSpotOutranksWaiting()
     {
@@ -38,18 +46,57 @@ public class GameBehaviourTests
         AutomatorMemory memory = new();
         InCombatHandler handler = CombatHandler(memory, () => inCombat);
 
+        memory.TryAdd(new GoalMemory(StandIn.For<IGoal>(g => g.Answers("GoalType", new FateGoal(new FateId(2073))))));
+        WaitingForPotFateHandler waiting = new(
+            memory,
+            StandIn.For<IObjectTable>(o => o.Answers("LocalPlayer", StandIn.For<IPlayerCharacter>())),
+            StandIn.For<ICondition>(),
+            StandIn.For<IPathfinder>(),
+            null!,
+            StandIn.For<IFateRepository>(),
+            OccultCrescent(z => z.Answers("IsPotFate", true).Answers("GetPotFateData", new List<ActivityData> { new(2073, System.Numerics.Vector3.Zero) })),
+            new MappingTheRealmTrips(null!, null!, null!, null!, null!, null!, null!, null!, null!),
+            null!);
+        Assert.Equal(StatePriority.VeryHigh, waiting.GetScore());
         memory.TryAdd<WaitingForPotFateMemory>();
-        Assert.Equal(StatePriority.VeryHigh + 1, handler.GetScore());
+        Assert.True(handler.GetScore() > waiting.GetScore());
 
-        // The pot wait forgets its memory when combat takes over; the fight must not drop back below waiting.
         memory.Forget<WaitingForPotFateMemory>();
-        Assert.Equal(StatePriority.VeryHigh + 1, handler.GetScore());
+        Assert.True(handler.GetScore() > waiting.GetScore());
 
         inCombat = false;
         Assert.Equal(StatePriority.Never, handler.GetScore());
 
         inCombat = true;
         Assert.Equal(StatePriority.High, handler.GetScore());
+    }
+
+    [Fact]
+    public void LeavingThePotRingWalksBackOnYourSide()
+    {
+        System.Numerics.Vector3 pot = new(100f, 0f, 100f);
+        System.Numerics.Vector3 you = new(125f, 0f, 100f);
+        for (int i = 0; i < 50; i++)
+        {
+            System.Numerics.Vector3 back = NavigationApproach.GetPotPrepositionPosition(pot, you);
+            float fromPot = System.Numerics.Vector3.Distance(back, pot);
+            Assert.InRange(fromPot, NavigationConstants.PotPrepositionMinRadius - 0.01f, NavigationConstants.PotPrepositionMaxRadius + 0.01f);
+            Assert.True(System.Numerics.Vector3.Distance(back, you) < NavigationConstants.MountMinDistance);
+        }
+    }
+
+    [Fact]
+    public void BeingInsideAnotherCeDoesNotStopFightingBack()
+    {
+        AutomatorMemory memory = new();
+        memory.TryAdd(new GoalMemory(StandIn.For<IGoal>(g => g.Answers("GoalType", new FateGoal(new FateId(1977))))));
+        InCombatHandler handler = CombatHandler(memory, () => true, new CriticalEncounterId(45));
+
+        Assert.Equal(StatePriority.High, handler.GetScore());
+
+        memory.Forget<GoalMemory>();
+        memory.TryAdd(new GoalMemory(StandIn.For<IGoal>(g => g.Answers("GoalType", new CriticalEncounterGoal(new CriticalEncounterId(45))))));
+        Assert.Equal(StatePriority.Never, handler.GetScore());
     }
 
     [Fact]
@@ -63,7 +110,6 @@ public class GameBehaviourTests
         Assert.True(handler.GetScore() > StatePriority.VeryHigh);
     }
 
-    // Discord (Ziik): the second pot chest search walked back to the first pot's spots.
     [Fact]
     public void LeftoverFirstPotSpotsAreDroppedOnceAChestIsOpened()
     {
@@ -83,7 +129,6 @@ public class GameBehaviourTests
         Assert.Single(farm.Candidates);
     }
 
-    // Discord (Alho): Mob Farmer spent cooldowns and phantom actions before the pack was gathered.
     [Fact]
     public void MobFarmerOnlyRunsTheRotationToTagAnEnemyUntilTheFight()
     {
@@ -110,7 +155,6 @@ public class GameBehaviourTests
         Assert.Equal(["tick"], combat.Calls);
     }
 
-    // Your log, 01:48:40 / 01:49:04: an extra Return fired right after the hunt was paused.
     [Fact]
     public void AQueuedReturnIsForgottenWhenAHuntTakesOver()
     {
@@ -124,7 +168,6 @@ public class GameBehaviourTests
         Assert.False(memory.TryRemember<WaitingForPotFateMemory>(out WaitingForPotFateMemory _));
     }
 
-    // Discord (Rytlockie): wait a little before raising so nearby healers get the chance.
     [Theory]
     [InlineData(0, 0, TriageStage.Raising)]
     [InlineData(4, 5, TriageStage.Waiting)]
@@ -138,25 +181,62 @@ public class GameBehaviourTests
             TriageRules.Stage(TimeSpan.FromSeconds(elapsedSeconds), TimeSpan.FromSeconds(delaySeconds), TimeSpan.FromSeconds(90)));
     }
 
-    // GitHub #226: walked through mobs to a shard instead of using Return.
+    private static readonly Vector3 Camp = new(820, 72, -690);
+
     [Fact]
-    public void PreferringReturnRemovesTheWalkToAShardOnLongTrips()
+    public void ReturnIsUsedForLongTripsWhenCampIsCloserToTheGoal()
     {
-        Assert.Contains(RouteOptions.Calculators(considerReturn: true, preferReturn: false), c => c is WalkTeleportWalkCalculator);
-        Assert.DoesNotContain(RouteOptions.Calculators(considerReturn: true, preferReturn: true), c => c is WalkTeleportWalkCalculator);
-        Assert.Contains(RouteOptions.Calculators(considerReturn: true, preferReturn: true), c => c is ReturnTeleportWalkCalculator);
+        Vector3 farFromCamp = new(-600, 70, -600);
+        Vector3 goalNearCamp = new(500, 72, -500);
+
+        Assert.True(PathCalculator.ShouldReturnFirst(farFromCamp, goalNearCamp, Camp, preferReturn: true));
+        Assert.False(PathCalculator.ShouldReturnFirst(farFromCamp, goalNearCamp, Camp, preferReturn: false));
     }
 
     [Fact]
-    public void ShortTripsKeepTheShardWalkAndNeverUseReturn()
+    public void ReturnIsNotUsedFromCampOrForShortTrips()
     {
-        List<IGraphCandidateCalculator> calculators = RouteOptions.Calculators(considerReturn: false, preferReturn: true);
+        Vector3 goal = new(-589, 96, 333);
 
-        Assert.Contains(calculators, c => c is WalkTeleportWalkCalculator);
-        Assert.DoesNotContain(calculators, c => c is ReturnTeleportWalkCalculator);
+        Assert.False(PathCalculator.ShouldReturnFirst(new(825, 72, -692), goal, Camp, preferReturn: true));
+        Assert.False(PathCalculator.ShouldReturnFirst(goal + new Vector3(30, 0, 0), goal, Camp, preferReturn: true));
     }
 
-    // Discord (Balder): with "Do FATEs" off, Illegal Mode waited at a CE while a pot was due.
+    [Fact]
+    public void ReturnIsUsedForLongTripsAwayFromCampButNotForMidRangeWalks()
+    {
+        Vector3 from = new(-100, 70, 0);
+        Vector3[] shards = [new(-650, 70, 350)];
+
+        Assert.True(PathCalculator.ShouldReturnFirst(from, new(-700, 70, 400), Camp, preferReturn: true, shards));
+        Assert.False(PathCalculator.ShouldReturnFirst(from, new(-700, 70, 400), Camp, preferReturn: true));
+        Assert.False(PathCalculator.ShouldReturnFirst(from, from + new Vector3(150, 0, 0), Camp, preferReturn: true, shards));
+    }
+
+    [Fact]
+    public void ReturnIsNotUsedWhenCampAndShardsAreNoCloserToTheGoal()
+    {
+        Vector3 northHornCamp = new(880, 260, 880);
+        Vector3[] shards = [new(-13, 3, -40)];
+
+        Assert.False(PathCalculator.ShouldReturnFirst(new(807, 61, -562), new(510, 17, -30), northHornCamp, preferReturn: true, shards));
+    }
+
+    [Fact]
+    public void CriticalEncounterRouteEndsInsideItsRing()
+    {
+        Vector3 from = new(-300, 70, -300);
+        Vector3 ce = new(100, 70, 100);
+
+        float ToRingCentre(float standRadius) =>
+            Assert.IsType<Pathfind>(Assert.Single(
+                    PathCalculator.Plan(from, ce, Camp, preferReturn: false, ceCombatRadius: 30f, ceStandRadius: standRadius))
+                .PathStepData).destination.Distance2D(ce);
+
+        Assert.InRange(ToRingCentre(0f), 30f * 0.25f - 0.01f, 30f * 0.4f + 0.01f);
+        Assert.InRange(ToRingCentre(8f), 8f * 0.25f - 0.01f, 8f * 0.4f + 0.01f);
+    }
+
     [Fact]
     public void APotFateIsStillWantedWithDoFatesOffWhenAPotSettingIsOn()
     {
@@ -170,16 +250,120 @@ public class GameBehaviourTests
         Assert.Equal(0f, scorer.Score(LiveFate(2073)).Value);
     }
 
-    private static InCombatHandler CombatHandler(AutomatorMemory memory, Func<bool> inCombat) =>
+    private static InCombatHandler CombatHandler(AutomatorMemory memory, Func<bool> inCombat, CriticalEncounterId? insideCe = null, CriticalEncounter? startableCe = null, bool fillerHuntRunning = false) =>
         new(
             StandIn.For<IObjectTable>(o => o.Answers("LocalPlayer", StandIn.For<IPlayerCharacter>())),
             StandIn.For<ICondition>(c => c.Answers("get_Item", args => args[0] is ConditionFlag.InCombat && inCombat())),
             StandIn.For<IFateContext>(),
-            StandIn.For<ICriticalEncounterContext>(),
+            StandIn.For<ICriticalEncounterContext>(c => c.Answers("GetCriticalEncounterId", insideCe).Answers("IsInCriticalEncounter", insideCe != null)),
             StandIn.For<IPathfinder>(),
             memory,
             null!,
+            new TreasureConfig(),
+            StandIn.For<IStartableCriticalEncounterFinder>(f => f.Answers("FindStartable", startableCe)),
+            StandIn.For<ITreasureHunter>(h => h
+                .Answers("get_ManagedByIllegalModeFiller", fillerHuntRunning)
+                .Answers("get_Running", fillerHuntRunning)
+                .Answers("get_Paused", false)),
             new QuietLog<InCombatHandler>());
+
+    [Fact]
+    public void OnlyAPotChestNearYourOwnRevealIsYours()
+    {
+        Vector3 reveal = new(0, 65, 670);
+
+        Assert.True(PotTreasureIds.IsNearOwnReveal(new Vector3(17, 60, 675), reveal, 28f));
+        Assert.False(PotTreasureIds.IsNearOwnReveal(new Vector3(60, 65, 670), reveal, 28f));
+        Assert.False(PotTreasureIds.IsNearOwnReveal(new Vector3(0, 65, 670), null, 28f));
+    }
+
+    [Fact]
+    public void TheTreasureHuntTriesToOutrunBeforeIllegalModeFights()
+    {
+        AutomatorMemory memory = new();
+
+        Assert.Equal(StatePriority.Never, CombatHandler(memory, () => true, fillerHuntRunning: true).GetScore());
+
+        memory.TryAdd<TreasureHuntSelfDefenceMemory>();
+        Assert.NotEqual(StatePriority.Never, CombatHandler(memory, () => true, fillerHuntRunning: false).GetScore());
+    }
+
+    [Fact]
+    public void LeavingAFateMidFightForACeIsNotHeldBackByTheFight()
+    {
+        AutomatorMemory memory = new();
+        CriticalEncounter ce = (CriticalEncounter)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(CriticalEncounter));
+
+        Assert.Equal(StatePriority.Never, CombatHandler(memory, () => true, startableCe: ce).GetScore());
+        Assert.Equal(StatePriority.High, CombatHandler(memory, () => true).GetScore());
+    }
+
+    [Fact]
+    public void AnAttackerOnTheWayToAFateIsOutrunBeforeItIsFought()
+    {
+        OutrunTimer outrun = new();
+        DateTimeOffset start = DateTimeOffset.UtcNow;
+        Assert.False(outrun.Update(true, start));
+        Assert.True(outrun.Update(true, start + CombatRules.OutrunGrace));
+        Assert.True(CombatRules.FightWhileTravelling(canFight: true, notOutrun: true, fightEnemiesYouCannotOutrun: true));
+        Assert.False(CombatRules.FightWhileTravelling(canFight: true, notOutrun: true, fightEnemiesYouCannotOutrun: false));
+        Assert.False(CombatRules.FightWhileTravelling(canFight: false, notOutrun: true, fightEnemiesYouCannotOutrun: true));
+    }
+
+    [Fact]
+    public void TimeInsideAnotherFateDoesNotCountTowardsTheOutrunGrace()
+    {
+        OutrunTimer outrun = new();
+        DateTimeOffset start = DateTimeOffset.UtcNow;
+        Assert.False(outrun.Update(true, start));
+        Assert.False(outrun.Update(false, start + TimeSpan.FromSeconds(9)));
+        Assert.False(outrun.Update(true, start + CombatRules.OutrunGrace));
+        Assert.True(outrun.Update(true, start + CombatRules.OutrunGrace * 2));
+    }
+
+    [Fact]
+    public void MobFarmerSkipsSpotsSavedInTheOtherZone()
+    {
+        FarmSpot south = new() { Name = "south", Priority = 5, Territory = 1252 };
+        FarmSpot north = new() { Name = "north", Priority = 1, Territory = 1346 };
+        MobFarmerConfig config = new() { Spots = [south, north] };
+        FarmerSpotSession session = new(
+            config,
+            StandIn.For<IPlayer>(),
+            StandIn.For<IObjectTable>(),
+            StandIn.For<IPartyList>(),
+            StandIn.For<IClientState>(c => c.Answers("TerritoryType", 1346u)),
+            OccultCrescent(),
+            StandIn.For<IDataManager>(),
+            StandIn.For<IVNavmeshIpc>());
+
+        session.Begin();
+
+        Assert.Same(north, session.Current);
+    }
+
+    [Theory]
+    [InlineData(true, 0f)]
+    [InlineData(false, 100f)]
+    public void MobFarmerFollowsYouOnlyWhenItMayLeaveTheSpot(bool stay, float expectedX)
+    {
+        System.Numerics.Vector3 at = System.Numerics.Vector3.Zero;
+        FarmerSpotSession session = new(
+            new MobFarmerConfig { StayAtFarmSpot = stay },
+            StandIn.For<IPlayer>(p => p.Answers("Position", _ => at)),
+            StandIn.For<IObjectTable>(),
+            StandIn.For<IPartyList>(),
+            StandIn.For<IClientState>(),
+            OccultCrescent(),
+            StandIn.For<IDataManager>(),
+            StandIn.For<IVNavmeshIpc>());
+        session.Begin();
+
+        at = new(100f, 0f, 0f);
+        session.FollowPlayer();
+
+        Assert.Equal(expectedX, session.Origin.X);
+    }
 
     private static MobFarmerService Farmer(RecordingCombat combat, Func<FarmerPhase> phase)
     {
@@ -204,6 +388,8 @@ public class GameBehaviourTests
                 new MobFarmerConfig(),
                 player,
                 StandIn.For<IObjectTable>(),
+                StandIn.For<IPartyList>(),
+                StandIn.For<IClientState>(),
                 OccultCrescent(),
                 StandIn.For<IDataManager>(),
                 StandIn.For<IVNavmeshIpc>()),
@@ -242,8 +428,7 @@ public class GameBehaviourTests
                 .Answers("FateId", id)
                 .Answers("Name", new SeString())
                 .Answers("Progress", (byte)10)
-                .Answers("TimeRemaining", 600L)),
-            StandIn.For<IDataRepository<Lumina.Excel.Sheets.Fate>>());
+                .Answers("TimeRemaining", 600L)));
 
     private sealed class RecordingCombat : IFarmerCombatController
     {
@@ -252,6 +437,8 @@ public class GameBehaviourTests
         public bool IsActive => true;
 
         public void Prepare() => Calls.Add("prepare");
+
+        public bool RetryPrepare() => false;
 
         public void EnableFighting() => Calls.Add("enable");
 

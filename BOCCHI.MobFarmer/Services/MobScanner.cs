@@ -2,13 +2,13 @@ using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Data.Mobs;
 using BOCCHI.Common.Extensions;
-using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using ECommons.GameFunctions;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using Ocelot.Extensions;
 using Ocelot.Services.PlayerState;
+using System.Numerics;
 
 namespace BOCCHI.MobFarmer.Services;
 
@@ -68,9 +68,13 @@ public class MobScanner
             return;
         }
 
+        // Measure from the farm spot, not from you, or the farm drifts away with each pull.
+        Vector3 center = farmerRunning ? mobFarmer.StartingPoint : player.Position;
+        // Older settings files can hold up to 1000 from before the slider was capped.
+        float range = Math.Min(config.MaxEuclideanDistance, 100f);
         List<IBattleNpc> mobs = objects.OfType<IBattleNpc>()
             .Where(o => o is { IsDead: false, IsTargetable: true })
-            .Where(o => player.Position.Distance2D(o.Position) <= config.MaxEuclideanDistance)
+            .Where(o => o.IsTargetingPlayer(localPlayer) || center.Distance2D(o.Position) <= range)
             .Where(o =>
             {
                 // Anything already attacking us must be fought, whatever the mob/level filters say.
@@ -80,7 +84,7 @@ public class MobScanner
                 }
 
                 BattleChara* battleChara = (BattleChara*)o.Address;
-                // Level 0 = foray info unavailable; don't filter those out.
+                // Level 0 means unknown, so don't filter it out.
                 byte level = battleChara->ForayInfo.Level;
                 if (level > 0 && level > config.MaxMobLevel)
                 {

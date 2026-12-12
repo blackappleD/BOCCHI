@@ -1,3 +1,5 @@
+using Dalamud.Interface;
+using Newtonsoft.Json;
 using BOCCHI.Common.Config.Fields;
 using BOCCHI.Common.Data.Mobs;
 using BOCCHI.Common.Data.MobFarmer;
@@ -7,7 +9,7 @@ using Ocelot.Config.Fields;
 namespace BOCCHI.Common.Config;
 
 [Serializable]
-[ConfigGroup("mob_farmer", GroupOrder = 19)]
+[ConfigGroup("mob_farmer", GroupOrder = 19, Heading = "activities", Icon = FontAwesomeIcon.Crosshairs)]
 public class MobFarmerConfig : IAutoConfig
 {
     [MobMultiSelect(Order = 0, Section = "targets")]
@@ -16,8 +18,8 @@ public class MobFarmerConfig : IAutoConfig
     [Checkbox(Order = 1, Section = "targets")]
     public bool ShouldHandleTargeting { get; set; } = true;
 
-    [Checkbox(Order = 2, Section = "targets")]
-    public bool ForceTargetCentralEnemy { get; set; } = true;
+    [JsonIgnore]
+    public bool ForceTargetCentralEnemy => true;
 
     [Checkbox(Order = 3, Section = "targets")]
     public bool ConsiderSpecialMobs { get; set; } = false;
@@ -29,27 +31,27 @@ public class MobFarmerConfig : IAutoConfig
     [Checkbox(Order = 4, Section = "targets")]
     public bool PrioritizeChainMobs { get; set; } = false;
 
-    [FloatRange(10f, 1000f, Order = 5, Section = "targets")]
-    public float MaxEuclideanDistance { get; set; } = 75f;
+    [FloatRange(10f, 100f, Format = "%.0f", Order = 5, Section = "targets")]
+    public float MaxEuclideanDistance { get; set; } = 50f;
 
     [FarmSpotList(Order = 6, Section = "spots")]
     public List<FarmSpot> Spots { get; set; } = [];
 
-    // Same Order as ClaimedSpotSeconds: name tie-break puts this right under the spot list.
+    // Same Order as StayAtFarmSpot: name tie-break puts this right under the spot list.
     [Checkbox(Order = 7, Section = "spots")]
     public bool AutoTravelToMobArea { get; set; } = true;
 
-    [FloatRange(3f, 30f, Order = 7, Section = "spots")]
-    public float ClaimedSpotSeconds { get; set; } = 8f;
+    [Checkbox(Order = 7, Section = "spots")]
+    public bool StayAtFarmSpot { get; set; } = true;
 
-    [FloatRange(3f, 15f, Order = 8, Section = "spots")]
-    public float ClaimedPlayerRadius { get; set; } = 5f;
+    [JsonIgnore]
+    public float ClaimedSpotSeconds => 8f;
 
-    [Checkbox(Order = 9, Section = "pulls")]
-    public bool CountSpecialMobsTowardMinimum { get; set; } = false;
+    [JsonIgnore]
+    public float ClaimedPlayerRadius => 5f;
 
-    [Checkbox(Order = 10, Section = "pulls")]
-    public bool OnlyStartOutOfCombat { get; set; } = false;
+    [JsonIgnore]
+    public bool CountSpecialMobsTowardMinimum => false;
 
     [IntRange(0, 20, Order = 11, Section = "pulls")]
     public int MinimumMobsToStartLoop { get; set; } = 0;
@@ -57,8 +59,11 @@ public class MobFarmerConfig : IAutoConfig
     [IntRange(1, 20, Order = 12, Section = "pulls")]
     public int MinimumMobsToStartFight { get; set; } = 5;
 
-    [FloatRange(5f, 60f, Order = 13, Section = "pulls")]
+    [FloatRange(5f, 60f, Format = "%.0f", Order = 13, Section = "pulls")]
     public float StackingTimeoutSeconds { get; set; } = 15f;
+
+    [IntRange(0, 100, Order = 10, Section = "pulls")]
+    public int MinimumHpPercentToPull { get; set; } = 80;
 
     [Checkbox(Order = 14, Section = "pulls")]
     public bool UseRangedPull { get; set; } = true;
@@ -73,12 +78,6 @@ public class MobFarmerConfig : IAutoConfig
     [Checkbox(Order = 16, Section = "pulls")]
     public bool DodgeEnemyAoe { get; set; } = true;
 
-    [Checkbox(Order = 17, Section = "home")]
-    public bool ReturnToStartInWaitingPhase { get; set; } = false;
-
-    [FloatRange(10f, 1000f, Order = 18, Section = "home")]
-    public float MinEuclideanDistanceToReturnHome { get; set; } = 200f;
-
     [Checkbox(Order = 19, Section = "buffs")]
     public bool ApplyBattleBell { get; set; } = false;
 
@@ -91,11 +90,11 @@ public class MobFarmerConfig : IAutoConfig
     [Checkbox(Order = 22, Section = "buffs")]
     public bool ApplyCounterstance { get; set; } = false;
 
-    [FloatRange(0f, 30f, Order = 23, Section = "buffs")]
-    public float MaximumBattleBellWaitTime { get; set; } = 10f;
+    [JsonIgnore]
+    public float MaximumBattleBellWaitTime => 10f;
 
-    [IntRange(0, 30, Order = 24, Section = "buffs")]
-    public int QuickstepSkipIfRemainingMinutes { get; set; } = 0;
+    [JsonIgnore]
+    public int QuickstepSkipIfRemainingMinutes => 0;
 
     [Checkbox(Order = 25, Section = "yields")]
     public bool YieldToPots { get; set; } = false;
@@ -118,6 +117,4 @@ public class MobFarmerConfig : IAutoConfig
     [Checkbox(Order = 31, Section = "yields")]
     public bool YieldToCrystalBuffs { get; set; } = false;
 
-    [Checkbox(Order = 32, Section = "debug")]
-    public bool RenderDebugLines { get; set; } = false;
 }

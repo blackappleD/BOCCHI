@@ -16,7 +16,7 @@ public sealed class FarmerTravel(IActivityNavigation navigation)
 
     public bool CanStart => navigation.CanPathfind;
 
-    public bool IsActive => Destination != null && navigation.IsNavigating;
+    public bool IsActive => Destination != null && navigation.IsBusy;
 
     public void Start(Vector3 destination, string name)
     {

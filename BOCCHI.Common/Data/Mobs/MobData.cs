@@ -22,34 +22,30 @@ public static class MobData
 
     private static readonly HashSet<Mob> HiddenLegacyMobs = LegacyToCrescent.Keys.ToHashSet();
 
-    /// <summary>
-    ///     Weather / time-gated open-world mobs. When ConsiderSpecialMobs is on, Mob Farmer
-    ///     will pull these even if they are not in the selected list.
-    ///     NH weather quartet (Mousse / Dhruva / Bomb / Mimic) still needs distinct NameIds.
-    /// </summary>
-    public static IReadOnlyList<Mob> MobsWithSpawnCondition
+    public static readonly IReadOnlySet<Mob> MobsWithSpawnCondition = new HashSet<Mob>
     {
-        get =>
-        [
-            // South Horn
-            Mob.Armor,
-            Mob.Bomb,
-            Mob.Caoineag,
-            Mob.Dhruva,
-            Mob.Dullahan,
-            Mob.Fool,
-            Mob.Geshunpest,
-            Mob.Ghost,
-            Mob.Gourmand,
-            Mob.Mimic,
-            Mob.Mousse,
-            Mob.Troubadour,
-            // North Horn (night)
-            Mob.Bicephalus,
-            Mob.Glutton,
-            Mob.Ankou
-        ];
-    }
+        // South Horn
+        Mob.Armor,
+        Mob.Bomb,
+        Mob.Caoineag,
+        Mob.Dhruva,
+        Mob.Dullahan,
+        Mob.Fool,
+        Mob.Geshunpest,
+        Mob.Ghost,
+        Mob.Gourmand,
+        Mob.Mimic,
+        Mob.Mousse,
+        Mob.Troubadour,
+        // North Horn (night)
+        Mob.Bicephalus,
+        Mob.Glutton,
+        Mob.Ankou,
+        Mob.Geshunpest2,
+        Mob.Necrodium,
+        Mob.Rothound,
+        Mob.Skatene
+    };
 
     public static ZoneId GetZone(Mob mob) =>
         (uint)mob >= NorthHornMinNameId ? ZoneId.NorthHorn : ZoneId.SouthHorn;
@@ -80,6 +76,26 @@ public static class MobData
     public static bool IsSpecialMob(uint nameId) =>
         TryFromNameId(nameId, out Mob mob) && MobsWithSpawnCondition.Contains(mob);
 
+    public static void ReplaceLegacyMobs(List<Mob> mobs)
+    {
+        for (int i = mobs.Count - 1; i >= 0; i--)
+        {
+            if (!LegacyToCrescent.TryGetValue(mobs[i], out Mob crescent))
+            {
+                continue;
+            }
+
+            if (mobs.Contains(crescent))
+            {
+                mobs.RemoveAt(i);
+            }
+            else
+            {
+                mobs[i] = crescent;
+            }
+        }
+    }
+
     public static bool IsSelected(uint nameId, IReadOnlyCollection<Mob> selected)
     {
         if (!TryFromNameId(nameId, out Mob mob))
@@ -108,24 +124,24 @@ public static class MobData
         return false;
     }
 
-    public static string GetDisplayName(Mob mob, IDataManager data)
+    public static string GetDisplayName(Mob mob, IDataManager data, string northHornLabel)
     {
         if (NameCache.TryGetValue(mob, out string? cached))
         {
-            return FormatDisplayName(mob, cached);
+            return FormatDisplayName(mob, cached, northHornLabel);
         }
 
         if (data.GetExcelSheet<BNpcName>().TryGetRow((uint)mob, out BNpcName row))
         {
             string titleCase = CultureInfo.CurrentCulture.TextInfo.ToTitleCase(row.Singular.ToString().ToLower());
             NameCache[mob] = titleCase;
-            return FormatDisplayName(mob, titleCase);
+            return FormatDisplayName(mob, titleCase, northHornLabel);
         }
 
         return mob.ToString();
     }
 
-    public static bool MatchesSearch(Mob mob, string search, IDataManager data)
+    public static bool MatchesSearch(Mob mob, string search, IDataManager data, string northHornLabel)
     {
         if (string.IsNullOrWhiteSpace(search))
         {
@@ -133,19 +149,19 @@ public static class MobData
         }
 
         StringComparison comparison = StringComparison.OrdinalIgnoreCase;
-        string displayName = GetDisplayName(mob, data);
+        string displayName = GetDisplayName(mob, data, northHornLabel);
 
         return displayName.Contains(search, comparison)
                || mob.ToString().Contains(search, comparison)
                || ((uint)mob).ToString().Contains(search, comparison);
     }
 
-    private static string FormatDisplayName(Mob mob, string baseName)
+    private static string FormatDisplayName(Mob mob, string baseName, string northHornLabel)
     {
         // Sheet Singular is already "crescent taurus" / "crescent aetherscab" — don't double-suffix.
         if (GetZone(mob) == ZoneId.NorthHorn)
         {
-            return $"{baseName} (North Horn)";
+            return $"{baseName} ({northHornLabel})";
         }
 
         return baseName;

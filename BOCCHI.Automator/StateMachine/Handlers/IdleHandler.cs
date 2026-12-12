@@ -8,10 +8,10 @@ using BOCCHI.Common.Services;
 using BOCCHI.Common.Services.Paths;
 using BOCCHI.Treasure.Services;
 using Dalamud.Plugin.Services;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Chain;
 using Ocelot.Extensions;
 using Ocelot.Ipc.VNavmesh;
-using Ocelot.Pathfinding.Extensions;
 using Ocelot.Services.Pathfinding;
 using Ocelot.Services.Translation;
 using Ocelot.Services.UI;
@@ -29,13 +29,15 @@ public class IdleHandler(
     IVNavmeshIpc vnav,
     IChainManager chains,
     AutomatorConfig config,
-    MovementConfig movement,
+    MappingTheRealmTrips trips,
     AutoRotationController autoRotation,
     IUIService ui,
     ITranslator<MainWindow> translator,
     ITreasureHunter hunter
 ) : ScoreStateHandler<AutomatorState, StatePriority>(AutomatorState.Idle)
 {
+    private readonly MappingTheRealmTrip trip = trips.Create("Idle::WaitSpot", widenTo: 0f);
+
     public override StatePriority GetScore() => StatePriority.Lowest;
 
     public override void Enter()
@@ -55,9 +57,7 @@ public class IdleHandler(
     {
         base.Exit(next);
 
-        // Keep the latch when handing off to Returning: ReturningHandler re-scores from it on the
-        // next tick, and dropping it here made that tick score Never, bounce straight back to Idle
-        // and roll a brand new wait — so the opportunistic Return could never actually fire.
+        // Returning needs this memory; without it the Return never happens.
         if (next != AutomatorState.Returning)
         {
             memory.Forget<IdleStateMemory>();
@@ -104,7 +104,7 @@ public class IdleHandler(
             return;
         }
 
-        if (!pathfinder.IsIdle())
+        if (trip.IsRunning)
         {
             return;
         }
@@ -131,12 +131,7 @@ public class IdleHandler(
         Vector3 target = candidates[idle.ApproachCandidateIndex];
         idle.ApproachCandidateIndex++;
 
-        SprintAssist.MaybeCast(movement.SprintOnAetheryteApproach, inBasecamp: true);
-        pathfinder.PathfindAndMoveTo(new PathfinderConfig(target)
-        {
-            DistanceThreshold = AethernetNavigation.PathfindArrivalRadius,
-            ShouldSnapToFloor = false,
-        });
+        trip.Go(target, movement: MovementOptions.OnFoot);
     }
 
     public override void Render()
@@ -151,6 +146,7 @@ public class IdleHandler(
 
     private void StopMovement()
     {
+        trip.Cancel();
         pathfinder.Stop();
         vnav.Stop();
     }

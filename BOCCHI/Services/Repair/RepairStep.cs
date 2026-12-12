@@ -1,4 +1,5 @@
-﻿using Dalamud.Game.ClientState.Conditions;
+﻿using BOCCHI.Common.Services;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using ECommons.UIHelpers.AddonMasterImplementations;
 using FFXIVClientStructs.FFXIV.Client.UI;
@@ -39,7 +40,8 @@ public class RepairStep
                 unsafe
                 {
                     AddonRepair* repair = gui.GetAddonByName<AddonRepair>("Repair");
-                    if (repair == null || !repair->AtkUnitBase.IsVisible || !repair->RepairAllButton->IsEnabled)
+                    // Casting Repair again while its window is open closes it.
+                    if (repair == null || !repair->AtkUnitBase.IsVisible)
                     {
                         Actions.Repair.Cast();
                     }
@@ -88,8 +90,7 @@ public class RepairStep
                         return StepResult.Failure("Repair Addon not found");
                     }
 
-                    AddonSelectYesno* yesno = gui.GetAddonByName<AddonSelectYesno>("SelectYesno");
-                    if (yesno == null || !yesno->AtkUnitBase.IsVisible || !yesno->AtkUnitBase.UldManager.NodeList[15]->IsVisible())
+                    if (!AddonHelpers.TryGetSelectYesno(out AddonSelectYesno* yesno))
                     {
                         return StepResult.Failure("SelectYesno Addon not found");
                     }

@@ -15,7 +15,7 @@
   },
   "logs": {
     "open_tooltip": "打开 BOCCHI 日志",
-    "copy_all_tooltip": "复制全部 BOCCHI 日志（版本、循环、近期行，供支持用）"
+    "save_report_tooltip": "保存报告（日志和设置的 zip，供 Discord 支持用）"
   },
   "sections": {
     "trackers": "统计",
@@ -23,7 +23,7 @@
     "completionist": "收集者",
     "potstreasure": "魔法罐与寻宝",
     "mobfarmer": "刷怪",
-    "world": "世界",
+    "world": "危命与紧急遭遇战",
     "treasure": "寻宝",
     "automation_normal": "普通"
   },
@@ -35,18 +35,12 @@
     "treasure_hunt": "寻宝",
     "carrot_hunt": "胡萝卜狩猎",
     "on": "开",
-    "off": "关",
     "idle": "当前没有运行中的模式",
-    "whats_running": "运行中",
     "shopping_paused": "购物中",
     "click_section": "打开这个标签页",
     "emergency_stop_tooltip": "紧急停止 —— 停止全部自动化、移动与增益",
     "emergency_stop_done": "[BOCCHI] 紧急停止",
-    "goal": "目标",
-    "current_step": "步骤",
-    "path_step_walk": "步行中",
-    "path_step_teleport": "传送中",
-    "path_step_teleport_to": "传送至 {0}",
+    "path_step_walk": "移动中",
     "path_step_return": "返回营地中",
     "chests": "魔法罐宝箱",
     "plugin_missing": "{0} 未运行。此模式离不开它。",
@@ -91,20 +85,26 @@
     "stop_button": "停止增益",
     "apply_tooltip": "立即附加已设置的增益。请先站在知识水晶圈内。",
     "stop_tooltip": "停止附加增益",
-    "applying": "正在附加……"
+    "applying": "正在附加……",
+    "disabled": {
+      "already_applying": "已经在上增益了。",
+      "not_in_occult_crescent": "只能在新月岛使用。",
+      "no_knowledge_crystal": "请先前往知识水晶。",
+      "outside_buff_circle": "请站在知识水晶的圈内。"
+    }
   },
   "completionist": {
     "enable": "开始收集者模式",
     "disable": "停止收集者模式",
     "mode_on": "[BOCCHI] 收集者模式已开启",
     "mode_off": "[BOCCHI] 收集者模式已关闭",
-    "mode_off_left_zone": "[BOCCHI] 已离开神典石 — 收集者模式已关闭",
+    "mode_off_left_zone": "[BOCCHI] 已离开新月岛 — 收集者模式已关闭",
     "about": "说明",
     "description": "与违规模式相同，但只去你还缺调查笔记的危命和紧急遭遇战。调查点：单击在地图上标记，Ctrl+单击前往。两歧塔的笔记仅列出。",
     "legend": "勾选 = 已拥有 · × = 仍需 · 星 = 辅助职业满级",
     "notes_header": "勘察记录",
     "jobs_header": "辅助职业",
-    "outside_zone": "进入南角或北角后，会显示该区域的勘察记录列表。",
+    "outside_zone": "进入南部或北部后，会显示该区域的勘察记录列表。",
     "survey_tooltip": "单击插旗。Ctrl+单击前往。",
     "survey_tooltip_flag_only": "单击插旗。Ctrl+单击前往需要寻路就绪。",
     "sources": {
@@ -116,7 +116,7 @@
       "shark_attack": "Shark Attack",
       "cursed_concern": "Cursed Concern",
       "survey_point": "调查点",
-      "forked_tower_blood": "仅分叉塔：血",
+      "forked_tower_blood": "两歧塔：仅力之塔",
       "persistent_pots_nh": "Daylight Pottery / In a Pot of Bother",
       "doubled_trouble": "Doubled Trouble",
       "quarried_away": "Quarried Away",
@@ -128,7 +128,7 @@
       "tiny_terror": "Tiny Terror",
       "lost_on_the_wind": "Lost on the Wind",
       "accept_no_imitators": "Accept No Imitators",
-      "forked_tower_magic": "仅分叉塔：魔"
+      "forked_tower_magic": "两歧塔：仅魔之塔"
     }
   },
   "automation": {
@@ -137,35 +137,23 @@
       "enable": "开始违规模式",
       "disable": "停止违规模式",
       "toggle_illegal_mode": "开始／停止违规模式",
-      "refresh_pathfinding": "重新规划路线",
-      "refresh_pathfinding_tooltip": "放弃当前路线，从你所在位置重新规划。",
-      "rebuild_path_map": "重建路径图",
-      "rebuild_path_map_tooltip": "重新加载 BOCCHI 的本区域地图。找不到路线或在营地附近站着不动时可以试试。",
-      "path_map": "路径图",
-      "path_map_idle": "启动违规模式时加载",
-      "path_map_loading": "加载中…",
-      "path_map_building": "构建中（完成前违规模式会等待）…",
-      "path_map_ready_cache": "已就绪（已保存）",
-      "path_map_ready_shipped": "已就绪（随 BOCCHI 附带）",
-      "path_map_ready_built": "已就绪（为本区域构建）",
-      "path_map_rebuilding": "[BOCCHI] 正在重建本区域路径图…",
-      "path_map_rebuild_wrong_zone": "[BOCCHI] 仅可在神典石内重建路径图。",
       "forked_tower_route_saved": "[BOCCHI] 已保存塔内路线：{legs} 段，{points} 个点（{file}）",
       "illegal_mode_on": "[BOCCHI] 违规模式已开启",
       "illegal_mode_off": "[BOCCHI] 违规模式已关闭",
-      "illegal_mode_off_left_zone": "[BOCCHI] 已离开神典石 — 违规模式已关闭",
+      "illegal_mode_off_left_zone": "[BOCCHI] 已离开新月岛 — 违规模式已关闭",
       "illegal_mode_off_forked_tower": "[BOCCHI] 已进入两歧塔 — 违规模式已关闭",
       "forked_tower_combat_on": "[BOCCHI] 已进入两歧塔 — 按 CE 战斗",
       "forked_tower_combat_off": "[BOCCHI] 已离开两歧塔 — 违规模式恢复刷怪",
       "forked_tower_offer_ciphers": "[BOCCHI] 已到达两歧塔平台 — 请在传送魔纹启动灯处献上「魔纹启动凭证：力之塔」完成报名，传送前不要离开平台。",
       "forked_tower_on_pad": "[BOCCHI] 已到达两歧塔平台 — 传送前不要离开平台。",
-      "pathfinding_refreshed": "[BOCCHI] 已重新规划路线",
-      "pathfinding_refreshed_no_goal": "[BOCCHI] 已清除路线（当前没有可前往的目标）",
-      "path_routing_failed": "[BOCCHI] 找不到前往该危命或紧急遭遇战的路线，暂时跳过。如果反复出现，请重新启动违规模式或重建路线图。",
-      "pot_chest_farm": "魔法罐宝箱收取",
-      "chests_remaining": "剩余宝箱",
+      "path_routing_failed": "[BOCCHI] 找不到前往该危命或紧急遭遇战的路线，暂时跳过。如果反复出现，请重新启动违规模式。",
       "time_idle": "待机时长",
-      "description": "自动依次完成危命任务、紧急遭遇战和魔法罐。"
+      "description": "自动依次完成危命任务、紧急遭遇战和魔法罐。",
+      "why": {
+        "stop_after_return": "已暂停：“返回后停止”已开启，剩下的路需要你自己走。点击停止再开始即可前往下一个。",
+        "nothing_allowed": "没有可做的事：危命、紧急遭遇战和魔法罐的设置都已关闭。",
+        "waiting": "正在等待你允许的危命或紧急遭遇战出现。"
+      }
     },
     "mob_farmer": {
       "title": "刷怪",
@@ -174,8 +162,6 @@
       "not_engaged": "未在战斗",
       "engaged": "战斗中",
       "selected_mobs": "已选敌人",
-      "spot": "地点",
-      "yield": "已暂停",
       "yield_reasons": {
         "none": "—",
         "pots": "魔法罐",
@@ -185,7 +171,7 @@
         "shopping": "购物"
       },
       "configure_mobs": "在设置中选择要刷的敌人（本标签页上的齿轮）。",
-      "off_left_zone": "[BOCCHI] 已离开神典石 — 刷怪已关闭",
+      "off_left_zone": "[BOCCHI] 已离开新月岛 — 刷怪已关闭",
       "description": "把你选的敌人拉成一群再打，如此反复。"
     },
     "pots_treasure": {
@@ -198,9 +184,8 @@
       "paused": "已暂停",
       "on": "[BOCCHI] 魔法罐与寻宝已开启",
       "off": "[BOCCHI] 魔法罐与寻宝已关闭",
-      "off_left_zone": "[BOCCHI] 已离开神典石 — 魔法罐与寻宝已关闭",
+      "off_left_zone": "[BOCCHI] 已离开新月岛 — 魔法罐与寻宝已关闭",
       "description": "做每一个魔法罐及其宝箱，并在间隙寻宝。",
-      "phase": "阶段",
       "requires_vnav": "[BOCCHI] 魔法罐与寻宝需要旅行插件（vnavmesh）。",
       "resume_treasure_hunt": "继续寻宝",
       "resume_treasure_hunt_tooltip": "不再等待：现在就开始下一轮寻宝。",
@@ -209,8 +194,16 @@
       "phases": {
         "off": "关",
         "hunting": "寻宝",
-        "doing_pots": "魔法罐"
-      }
+        "doing_pots": "魔法罐",
+        "hunting_carrots": "胡萝卜狩猎"
+      },
+      "start_carrots": "开始魔法罐与胡萝卜",
+      "start_carrots_tooltip": "同样的流程，但在间隙进行胡萝卜狩猎。没有幸运胡萝卜时改为寻宝。"
+    },
+    "combat_setup": {
+      "needs_plugin": "[BOCCHI] 战斗循环需要 {plugin}，但该插件未加载。",
+      "wrong_fork": "[BOCCHI] 战斗循环设为 {wanted}，但只加载了 {loaded}。",
+      "no_boss_mod": "[BOCCHI] 没有 BossMod 或 BossMod Reborn 时，战斗中没有任何东西会帮你选目标或移动，循环只会攻击你自己选中的目标。"
     }
   },
   "event_drops": {
@@ -233,7 +226,8 @@
       "state_warmup": "即将开始",
       "state_battle": "进行中",
       "registering": "可报名",
-      "warmup": "即将开始"
+      "warmup": "即将开始",
+      "unnamed": "紧急遭遇战 #{id}"
     }
   },
   "treasure": {
@@ -245,8 +239,8 @@
     "pause_hunt": "暂停",
     "resume_hunt": "继续",
     "stop_hunt": "停止寻宝",
-    "off_left_zone": "[BOCCHI] 已离开神典石 — 寻宝已关闭",
-    "carrot_hunt_off_left_zone": "[BOCCHI] 已离开神典石 — 胡萝卜狩猎已关闭",
+    "off_left_zone": "[BOCCHI] 已离开新月岛 — 寻宝已关闭",
+    "carrot_hunt_off_left_zone": "[BOCCHI] 已离开新月岛 — 胡萝卜狩猎已关闭",
     "paused": "已暂停",
     "waiting_safe_window": "等待安全天气",
     "waiting_safe_window_detail": "因南部的妖灵或危险天气而暂停。安全后继续。",
@@ -259,7 +253,7 @@
     "managed_by_pots": "这次寻宝由“魔法罐与寻宝”控制。请在那个标签页开始或停止。",
     "managed_by_illegal_mode": "这次寻宝由违规模式在活动间隙进行。",
     "managed_by_mob_farmer": "这次寻宝由刷怪按计时进行。",
-    "managed_by_carrot": "胡萝卜寻宝正在进行。开始寻宝前请先在下面停止它。",
+    "managed_by_carrot": "胡萝卜狩猎正在进行。开始寻宝前请先在下面停止它。",
     "distance_to_chest": "距宝箱距离",
     "nearby_title": "附近的宝箱",
     "none_nearby": "附近没有宝箱。",
@@ -282,10 +276,22 @@
       "using_item": "使用幸运胡萝卜",
       "waiting_for_bunny": "等待兔子宝箱",
       "opening_bunny": "开启兔子宝箱",
-      "approaching_aetheryte": "走向以太之光",
-      "teleporting": "以太网络传送中",
       "returning": "返回调查队营地"
     },
-    "active_compact": "青铜 {0}/{1}  ·  白银 {2}/{3}"
-  }
+    "active_compact": "青铜 {0}/{1}  ·  白银 {2}/{3}",
+    "carrot_hunt_finished": "[BOCCHI] 胡萝卜狩猎已完成。",
+    "carrot_hunt_out_of_carrots": "[BOCCHI] 幸运胡萝卜用完了，胡萝卜狩猎已停止。",
+    "carrot_hunt_needs_travel": "[BOCCHI] 胡萝卜狩猎需要此区域的寻路就绪。",
+    "carrot_hunt_no_carrots": "[BOCCHI] 你没有幸运胡萝卜。",
+    "carrot_hunt_no_locations": "[BOCCHI] 此区域没有已知的胡萝卜位置。",
+    "coffer_names": {
+      "bronze": "青铜宝箱",
+      "silver": "白银宝箱",
+      "unknown": "未知宝箱"
+    }
+  },
+  "minimize_tooltip": "只显示状态",
+  "restore_tooltip": "显示整个窗口",
+  "quick_settings": "快捷设置",
+  "go_to": "前往 {title}"
 }

@@ -23,7 +23,6 @@ public enum StartResult
     EmptyList = 3,
     NotReady = 4,
     NotLoggedIn = 5,
-    /// <summary>IPC / ACL denied (Knightshopper returned 6).</summary>
     NotAllowed = 6,
 }
 
@@ -51,5 +50,3 @@ public readonly record struct PurchaseStatus(
 {
     public bool IsFinished => State is PurchaseState.Succeeded or PurchaseState.Failed or PurchaseState.Cancelled;
 }
-
-public readonly record struct PurchaseFinished(Guid OperationId, PurchaseState State, string Message);

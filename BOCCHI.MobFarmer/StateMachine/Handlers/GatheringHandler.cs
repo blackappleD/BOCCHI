@@ -1,13 +1,14 @@
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Extensions;
+using BOCCHI.Common.Services.Paths;
 using BOCCHI.MobFarmer.Data;
 using BOCCHI.MobFarmer.Services;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using ECommons.Throttlers;
 using Ocelot.Extensions;
+using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Services.Logger;
 using Ocelot.Services.Pathfinding;
 using Ocelot.Services.PlayerState;
@@ -25,21 +26,27 @@ public class GatheringHandler
     IObjectTable objects,
     IPartyList party,
     ITargetManager targets,
-    IPathfinder pathfinder,
+    MappingTheRealmTrips trips,
     ICondition conditions,
     IPlayer player,
     ILogger<GatheringHandler> logger
 ) : FlowStateHandler<FarmerPhase>(FarmerPhase.Gathering)
 {
+    private readonly MappingTheRealmTrip trip = trips.Create("MobFarmer::Gather", widenTo: 0f);
+
     private const float PathArriveRange = 2f;
 
     private readonly FarmerWalkStuckAssist stuckAssist = new();
 
     private static readonly TimeSpan AiPullPatience = TimeSpan.FromSeconds(8);
 
-    private readonly SkipList skippedMobs = new(TimeSpan.FromMinutes(5));
+    internal static readonly SkipList SkippedMobs = new(TimeSpan.FromMinutes(5));
 
     private ulong aiPullMobId;
+
+    private readonly HashSet<ulong> pulledIds = [];
+
+    private ulong walkMobId;
 
     private DateTime aiPullSinceUtc;
 
@@ -47,6 +54,8 @@ public class GatheringHandler
     {
         stuckAssist.Reset();
         aiPullMobId = 0;
+        walkMobId = 0;
+        pulledIds.Clear();
         base.Exit(next);
     }
 
@@ -54,13 +63,17 @@ public class GatheringHandler
     {
         List<IBattleNpc> inCombat = scanner.InCombat.ToList();
         List<IBattleNpc> notInCombat = scanner.NotInCombat
-            .Where(o => !skippedMobs.IsSkipped(o.GameObjectId, DateTime.UtcNow))
+            .Where(o => !SkippedMobs.IsSkipped(o.GameObjectId, DateTime.UtcNow))
             .ToList();
 
-        if (MobFarmerPack.CountTowardMinimum(inCombat, config.CountSpecialMobsTowardMinimum)
-            >= farmer.EffectiveMinimumMobsToStartFight)
+        ReportLostPulls(inCombat);
+
+        int gathered = MobFarmerPack.CountTowardMinimum(inCombat, config.CountSpecialMobsTowardMinimum);
+        int wanted = farmer.EffectiveMinimumMobsToStartFight;
+        if (gathered >= wanted)
         {
-            pathfinder.Stop();
+            logger.Info("Mob Farmer: gathered {Gathered} of {Wanted} — fighting", gathered, wanted);
+            trip.Cancel();
             stuckAssist.Reset();
             return FarmerPhase.Stacking;
         }
@@ -69,23 +82,31 @@ public class GatheringHandler
             && TimeInState >= TimeSpan.FromSeconds(config.StackingTimeoutSeconds)
             && inCombat.Count > 0)
         {
-            pathfinder.Stop();
+            logger.Info(
+                "Mob Farmer: gather timeout ({Seconds}s) with {Gathered} of {Wanted} — fighting",
+                (int)config.StackingTimeoutSeconds,
+                gathered,
+                wanted);
+            trip.Cancel();
             stuckAssist.Reset();
             return FarmerPhase.Stacking;
         }
 
         if (notInCombat.Count == 0)
         {
-            pathfinder.Stop();
+            logger.Info("Mob Farmer: no more free enemies nearby, {Gathered} of {Wanted} gathered", gathered, wanted);
+            trip.Cancel();
             stuckAssist.Reset();
             return inCombat.Count > 0 ? FarmerPhase.Stacking : FarmerPhase.Waiting;
         }
 
-        // Chain-eligible mobs first (when enabled), then nearest.
+        // blackappleD fork: chain-eligible mobs first (when enabled).
+        // Closest to you dragged the pack across the circle; closest to the spot ran past nearby mobs.
         int? chainLevel = config.PrioritizeChainMobs ? ChainBonus.MinimumChainLevel(objects, party) : null;
+        Vector3 spot = farmer.StartingPoint;
         List<IBattleNpc> ordered = notInCombat
             .OrderBy(o => chainLevel is { } min && ChainBonus.IsEligible(o, min) ? 0 : 1)
-            .ThenBy(o => player.Position.Distance2D(o.Position))
+            .ThenBy(o => MobFarmerRules.PullOrder(player.Position.Distance2D(o.Position), spot.Distance2D(o.Position)))
             .ToList();
         IBattleNpc current = ordered[0];
         Vector3? nextPos = ordered.Count > 1
@@ -132,7 +153,7 @@ public class GatheringHandler
                     && dist <= player.GetAttackRange() + current.HitboxRadius
                     && DateTime.UtcNow - aiPullSinceUtc < AiPullPatience)
                 {
-                    pathfinder.Stop();
+                    trip.Cancel();
                     return null;
                 }
             }
@@ -144,7 +165,7 @@ public class GatheringHandler
             current.GameObjectId,
             dist,
             current.Position,
-            pathfinder.GetState());
+            (trip.IsRunning ? PathfindingState.Moving : PathfindingState.Idle));
 
         if (recovery != FarmerWalkStuckAssist.Recovery.None
             && TryRecoverFromStuck(current, recovery))
@@ -152,7 +173,14 @@ public class GatheringHandler
             return null;
         }
 
-        if (pathfinder.GetState() != PathfindingState.Idle)
+        // Stop when the mob you were walking to is tagged, or you walk on to its old place.
+        if (walkMobId != 0 && walkMobId != current.GameObjectId && trip.IsRunning)
+        {
+            trip.Cancel();
+            walkMobId = 0;
+        }
+
+        if (trip.IsRunning)
         {
             return null;
         }
@@ -162,8 +190,32 @@ public class GatheringHandler
             return null;
         }
 
-        IssuePath(destination);
+        if (IssuePath(destination))
+        {
+            walkMobId = current.GameObjectId;
+        }
+
         return null;
+    }
+
+    private void ReportLostPulls(List<IBattleNpc> inCombat)
+    {
+        HashSet<ulong> now = inCombat.Select(m => m.GameObjectId).ToHashSet();
+        foreach (ulong id in pulledIds)
+        {
+            if (!now.Contains(id) && objects.SearchById(id) is IBattleNpc { IsDead: false } lost)
+            {
+                logger.Info(
+                    "Mob Farmer: lost {Name} while gathering ({Spot:F0}y from the spot, {You:F0}y from you), {Count} still on you",
+                    lost.Name.TextValue,
+                    farmer.StartingPoint.Distance2D(lost.Position),
+                    player.Position.Distance2D(lost.Position),
+                    now.Count);
+            }
+        }
+
+        pulledIds.Clear();
+        pulledIds.UnionWith(now);
     }
 
     private bool TryRecoverFromStuck(IBattleNpc current, FarmerWalkStuckAssist.Recovery recovery)
@@ -174,15 +226,15 @@ public class GatheringHandler
                 logger.Debug(
                     "Mob Farmer: stuck approaching {Name} — nudging sideways",
                     current.Name.TextValue);
-                pathfinder.Stop();
-                IssuePath(FarmerWalkStuckAssist.LateralNudge(player.Position, current.Position));
+                trip.Cancel();
+                IssuePath(PathfindingNudge.LateralFrom(player.Position, current.Position));
                 return true;
 
             case FarmerWalkStuckAssist.Recovery.RepathGoal:
                 logger.Debug(
                     "Mob Farmer: still stuck on {Name} — repathing to mob",
                     current.Name.TextValue);
-                pathfinder.Stop();
+                trip.Cancel();
                 IssuePath(current.Position);
                 return true;
 
@@ -190,8 +242,8 @@ public class GatheringHandler
                 logger.Info(
                     "Mob Farmer: giving up on {Name} after stuck recoveries — trying another mob",
                     current.Name.TextValue);
-                pathfinder.Stop();
-                skippedMobs.Skip(current.GameObjectId, DateTime.UtcNow);
+                trip.Cancel();
+                SkippedMobs.Skip(current.GameObjectId, DateTime.UtcNow);
                 return true;
 
             default:
@@ -199,14 +251,16 @@ public class GatheringHandler
         }
     }
 
-    private void IssuePath(Vector3 destination)
+    private bool IssuePath(Vector3 destination)
     {
-        pathfinder.PathfindAndMoveTo(new(destination)
+        // Cancel first: Go ignores the same target, even after that route failed.
+        if (!trip.IsRunning)
         {
-            AllowFlying = false,
-            DistanceThreshold = PathArriveRange,
-            ShouldSnapToFloor = true,
-        });
+            trip.Cancel();
+        }
+
+        trip.Go(destination, PathArriveRange, MovementOptions.OnFoot);
+        return true;
     }
 
     private static Vector3 Destination(Vector3 mobPos, Vector3? next, float distToMob, bool mobPulled)

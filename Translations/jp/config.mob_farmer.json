@@ -5,30 +5,17 @@
     "targets": "敵",
     "spots": "狩り場",
     "pulls": "釣り",
-    "home": "戦闘後",
     "buffs": "プル前バフ",
-    "yields": "一時停止",
-    "debug": "デバッグ"
+    "yields": "一時停止"
   },
   "fields": {
     "should_handle_targeting": {
       "label": "敵を自動でターゲット",
       "tooltip": "釣っている間は BOCCHI がターゲットを選びます。戦闘が始まったら戦闘プラグインが選びます。"
     },
-    "force_target_central_enemy": {
-      "label": "群れの中央を優先",
-      "tooltip": "一番近い敵ではなく、群れの中央にいる敵をターゲットします。戦闘プラグインなしで戦うときだけ使われます。"
-    },
     "consider_special_mobs": {
       "label": "特殊モブも含める",
       "tooltip": "特定の天候や時間帯にだけ現れる敵も釣ります。"
-    },
-    "count_special_mobs_toward_minimum": {
-      "label": "特殊モブを必要数に数える",
-      "tooltip": "オン：特殊な敵も下の最低数に数えます。\nオフ：釣りはしますが、数には入れません。"
-    },
-    "only_start_out_of_combat": {
-      "label": "戦闘が完全に終わるまで待つ"
     },
     "max_mob_level": {
       "label": "対象の最大レベル"
@@ -39,7 +26,7 @@
     },
     "max_euclidean_distance": {
       "label": "釣りの最大距離",
-      "tooltip": "これより遠い敵は無視します。"
+      "tooltip": "ファームの地点からこれより遠い敵は無視します。"
     },
     "spots": {
       "label": "ファーム地点",
@@ -61,26 +48,6 @@
       "label": "選択した敵の出現地へ自動移動",
       "tooltip": "有効な狩場がない場合、このエリアで最も近い選択中の敵の出現地へ移動します。他プレイヤーに占有されていれば次の敵へ。座標は概算で、夜間・天候限定の敵は対象外です。"
     },
-    "claimed_spot_seconds": {
-      "label": "取られたとみなす秒数",
-      "tooltip": "他のプレイヤーが敵を取り続けたり、狩り場に居続けたりする状態がこの秒数続くと、次の狩り場へ移ります。その狩り場は再開するまで使いません。"
-    },
-    "claimed_player_radius": {
-      "label": "取られた判定の半径（ヤルム）",
-      "tooltip": "他のプレイヤーが狩り場からどれだけ近くに居続けると「取られた」とみなすか。"
-    },
-    "min_euclidean_distance_to_return_home": {
-      "label": "これより遠ければ歩いて戻る（ヤルム）",
-      "tooltip": "戦闘のあと、これより遠くに離れた場合だけ狩り場へ歩いて戻ります。"
-    },
-    "return_to_start_in_waiting_phase": {
-      "label": "戦闘後に地点へ戻る",
-      "tooltip": "戦闘が終わったら狩り場へ歩いて戻ります。狩り場がない場合は、開始を押した場所です。"
-    },
-    "render_debug_lines": {
-      "label": "デバッグ線を表示",
-      "tooltip": "狩りの間、釣れる敵へ赤い線、戦闘中の敵へ緑の線を描きます。"
-    },
     "apply_battle_bell": {
       "label": "バトルベルを使う",
       "tooltip": "釣る前にジオマンサーへ切り替え、バトルベルを使ってから元に戻します。"
@@ -96,14 +63,6 @@
     "apply_counterstance": {
       "label": "カウンタースタンスを使う",
       "tooltip": "釣る直前に、モンクのカウンタースタンスを使います。モンクレベル 3 が必要です。"
-    },
-    "maximum_battle_bell_wait_time": {
-      "label": "バフを待つ最長時間（秒）",
-      "tooltip": "バトルベル、リンギングレスパイト、カウンタースタンスのリキャストがこれより長いときは、使わずに釣ります。"
-    },
-    "quickstep_skip_if_remaining_minutes": {
-      "label": "クイッカーステップの残りがこの分数以上ならクイックステップを飛ばす",
-      "tooltip": "クリスタルのクイッカーステップがこの分数以上残っている間は、クイックステップを使いません。0＝毎回使う。"
     },
     "minimum_mobs_to_start_loop": {
       "label": "開始に必要な敵の数"
@@ -150,7 +109,7 @@
     },
     "treasure_hunt_prefer_pots": {
       "label": "タイマーハント中はポット優先",
-      "tooltip": "オン：マジックポットが出たらトレジャーハントも中断します。\nオフ：ポットが出てもハントを最後まで続けます。"
+      "tooltip": "マジックポットが出たらトレジャーハントも中断します。"
     },
     "yield_to_crystal_buffs": {
       "label": "クリスタルバフが切れる前にかけ直す",
@@ -163,7 +122,16 @@
       "zone_filter": "ゾーン",
       "zone_all": "すべてのゾーン",
       "zone_south_horn": "南征編",
-      "zone_north_horn": "北征編"
+      "zone_north_horn": "北征編",
+      "shown": "{0} / {1} 件を表示"
+    },
+    "stay_at_farm_spot": {
+      "label": "ファーム地点の近くに留まる",
+      "tooltip": "ファーム地点の周りで釣り続けます。オフにすると、地点から始めて、その後は最後の戦闘が終わった場所に近い敵を続けて狩ります。その場合、集合／停止地点は使いません。"
+    },
+    "minimum_hp_percent_to_pull": {
+      "label": "釣り前の最低HP（%）",
+      "tooltip": "HPがこの割合以上になるまで、次の釣りを始めずに待ちます。0 = 待たない。"
     }
   }
 }
