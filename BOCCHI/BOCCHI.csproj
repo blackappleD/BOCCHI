@@ -4,7 +4,7 @@
         <!-- blackappleD fork: suffixed InternalName so it can live in a separate Dalamud repo -->
         <AssemblyName>BOCCHI-bld</AssemblyName>
         <RootNamespace>BOCCHI</RootNamespace>
-        <Version>4.5.0.0</Version>
+        <Version>4.5.0.1</Version>
         <IsPackable>false</IsPackable>
     </PropertyGroup>
 
