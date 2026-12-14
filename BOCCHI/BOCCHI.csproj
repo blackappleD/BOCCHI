@@ -8,6 +8,12 @@
         <IsPackable>false</IsPackable>
     </PropertyGroup>
 
+    <!-- blackappleD fork: local builds are upstream x.y.z + four-digit local revision; CI passes -p:Version from the tag, which wins. -->
+    <PropertyGroup Condition="'$(GITHUB_ACTIONS)' != 'true'">
+        <LocalRevision>2001</LocalRevision>
+        <Version>$([System.Version]::Parse('$(Version)').ToString(3)).$(LocalRevision)</Version>
+    </PropertyGroup>
+
     <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
         <DefineConstants>DEBUG;TRACE;</DefineConstants>
     </PropertyGroup>

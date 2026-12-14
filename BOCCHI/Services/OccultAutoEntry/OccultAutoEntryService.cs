@@ -117,10 +117,18 @@ public sealed unsafe class OccultAutoEntryService(
                 timedOut ? "timer" : "manual",
                 config.AutoEnterAfterTimeout ? "on" : "off");
 
-            if (timedOut && config.AutoEnterAfterTimeout)
+            if (!timedOut || !config.AutoEnterAfterTimeout)
             {
-                State = OccultAutoEntryState.WaitingForVillage;
-                armedAt = DateTime.UtcNow;
+                return;
+            }
+
+            State = OccultAutoEntryState.WaitingForVillage;
+            armedAt = DateTime.UtcNow;
+
+            // The timer kick goes straight from the island to the village in one territory change.
+            if (territory == PhantomVillage)
+            {
+                Begin("timer");
             }
 
             return;
@@ -171,6 +179,12 @@ public sealed unsafe class OccultAutoEntryService(
 
         if (State == OccultAutoEntryState.WaitingForVillage)
         {
+            // Fallback in case the village arrival never came through OnTerritoryChanged.
+            if (territory == PhantomVillage)
+            {
+                Begin("timer");
+            }
+
             return;
         }
 
