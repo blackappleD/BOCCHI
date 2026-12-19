@@ -1,6 +1,7 @@
 using BOCCHI.Common.Data.Zones;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
+using Genesis;
 using Dalamud.Plugin;
 using Newtonsoft.Json;
 using Ocelot.Config;
@@ -147,6 +148,13 @@ public class UIConfig : IAutoConfig
     public bool AutoEnterAfterTimeout { get; set; } = false;
 
     public ZoneId AutoEnterZone { get; set; } = ZoneId.SouthHorn;
+
+    [Checkbox(Order = 2, Section = "general")]
+    public bool UseDalamudTheme
+    {
+        get => Theme.UseDalamudTheme;
+        set => Theme.UseDalamudTheme = value;
+    }
 
     public bool AnyEventDropsEnabled => ShowDemiatmaDrops || ShowNoteDrops || ShowSoulShardDrops;
 }

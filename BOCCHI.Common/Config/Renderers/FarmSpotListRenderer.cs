@@ -3,6 +3,7 @@ using BOCCHI.Common.Config.Fields;
 using BOCCHI.Common.Data.MobFarmer;
 using BOCCHI.Common.UI;
 using Dalamud.Bindings.ImGui;
+using Genesis;
 using Ocelot.Config.Renderers;
 using Ocelot.Extensions;
 using Ocelot.Services.PlayerState;
@@ -34,49 +35,44 @@ public sealed class FarmSpotListRenderer(IPlayer player, IClientState client) : 
         prop.Tooltip(owner, translator);
 
         bool changed = false;
-        BocchiUi.PushFieldStyle();
-        try
+        if (spots.Count == 0)
         {
-            if (spots.Count == 0)
-            {
-                BocchiUi.MutedText(T(translator, fieldKey, "empty"));
-            }
+            BocchiUi.MutedText(T(translator, fieldKey, "empty"));
+        }
 
-            for (int i = 0; i < spots.Count; i++)
+        for (int i = 0; i < spots.Count; i++)
+        {
+            FarmSpot spot = spots[i];
+            ImGui.PushID(i);
+            // ### keeps the ID the same while renaming; with ## the text box lost focus at every key.
+            if (ImGui.TreeNode($"{spot.Name}###spot{i}"))
             {
-                FarmSpot spot = spots[i];
-                ImGui.PushID(i);
-                // ### keeps the ID the same while renaming; with ## the text box lost focus at every key.
-                if (ImGui.CollapsingHeader($"{spot.Name}###spot{i}"))
+                changed |= DrawSpot(spot, translator, fieldKey);
+                if (ImGui.Button(T(translator, fieldKey, "remove")))
                 {
-                    changed |= DrawSpot(spot, translator, fieldKey);
-                    if (ImGui.Button(T(translator, fieldKey, "remove")))
-                    {
-                        spots.RemoveAt(i);
-                        changed = true;
-                        ImGui.PopID();
-                        break;
-                    }
+                    spots.RemoveAt(i);
+                    changed = true;
+                    ImGui.TreePop();
+                    ImGui.PopID();
+                    break;
                 }
 
-                ImGui.PopID();
+                ImGui.TreePop();
             }
 
-            if (ImGui.Button(T(translator, fieldKey, "add")))
-            {
-                FarmSpot spot = new()
-                {
-                    Name = $"Spot {spots.Count + 1}",
-                    Priority = spots.Count == 0 ? 0 : spots.Max(s => s.Priority) + 1,
-                };
-                spot.SetOrigin(player.Position, client.TerritoryType);
-                spots.Add(spot);
-                changed = true;
-            }
+            ImGui.PopID();
         }
-        finally
+
+        if (ImGui.Button(T(translator, fieldKey, "add")))
         {
-            BocchiUi.PopFieldStyle();
+            FarmSpot spot = new()
+            {
+                Name = $"Spot {spots.Count + 1}",
+                Priority = spots.Count == 0 ? 0 : spots.Max(s => s.Priority) + 1,
+            };
+            spot.SetOrigin(player.Position, client.TerritoryType);
+            spots.Add(spot);
+            changed = true;
         }
 
         if (changed)
@@ -91,21 +87,28 @@ public sealed class FarmSpotListRenderer(IPlayer player, IClientState client) : 
     {
         bool changed = false;
         string name = spot.Name;
-        if (ImGui.InputText(T(translator, fieldKey, "name"), ref name, 64) && name != spot.Name)
+        Vector2 nameSize = new(Widgets.Available * 0.5f, ImGui.GetFrameHeight());
+        bool renamed = false;
+        Widgets.SettingRow(T(translator, fieldKey, "name"), nameSize, () =>
+        {
+            ImGui.SetNextItemWidth(nameSize.X);
+            renamed = ImGui.InputText("##name", ref name, 64);
+        });
+        if (renamed && name != spot.Name)
         {
             spot.Name = string.IsNullOrWhiteSpace(name) ? "Spot" : name;
             changed = true;
         }
 
         bool enabled = spot.Enabled;
-        if (ImGui.Checkbox(T(translator, fieldKey, "enabled"), ref enabled) && enabled != spot.Enabled)
+        if (Widgets.SwitchRow(T(translator, fieldKey, "enabled"), ref enabled) && enabled != spot.Enabled)
         {
             spot.Enabled = enabled;
             changed = true;
         }
 
         int priority = spot.Priority;
-        if (ImGui.InputInt(T(translator, fieldKey, "priority"), ref priority) && priority != spot.Priority)
+        if (Widgets.NumberRow(T(translator, fieldKey, "priority"), ref priority, -9999, 9999) && priority != spot.Priority)
         {
             spot.Priority = priority;
             changed = true;
@@ -119,7 +122,7 @@ public sealed class FarmSpotListRenderer(IPlayer player, IClientState client) : 
         }
 
         bool useStack = spot.UseStackPoint;
-        if (ImGui.Checkbox(T(translator, fieldKey, "use_stack"), ref useStack) && useStack != spot.UseStackPoint)
+        if (Widgets.SwitchRow(T(translator, fieldKey, "use_stack"), ref useStack) && useStack != spot.UseStackPoint)
         {
             spot.UseStackPoint = useStack;
             if (useStack && spot.StackPoint is null)
@@ -142,14 +145,10 @@ public sealed class FarmSpotListRenderer(IPlayer player, IClientState client) : 
         }
 
         int minFight = spot.MinimumMobsToStartFight;
-        if (ImGui.InputInt(T(translator, fieldKey, "min_fight"), ref minFight))
+        if (Widgets.NumberRow(T(translator, fieldKey, "min_fight"), ref minFight, 0, 20))
         {
-            minFight = Math.Clamp(minFight, 0, 20);
-            if (minFight != spot.MinimumMobsToStartFight)
-            {
-                spot.MinimumMobsToStartFight = minFight;
-                changed = true;
-            }
+            spot.MinimumMobsToStartFight = minFight;
+            changed = true;
         }
 
         return changed;

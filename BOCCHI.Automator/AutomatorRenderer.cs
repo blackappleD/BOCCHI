@@ -3,12 +3,9 @@ using BOCCHI.Automator.Services;
 using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.StateMemory;
-using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.Services;
 using BOCCHI.Common.UI;
 using BOCCHI.Treasure.Services;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Plugin.Services;
 using Ocelot.Services.Translation;
 using Ocelot.Windows;
 
@@ -20,9 +17,6 @@ public class AutomatorRenderer
     IAutomatorMemory memory,
     AutomatorConfig config,
     ITreasureHunter hunter,
-    IPotCycleTracker potCycle,
-    IZoneProvider zones,
-    IDataManager data,
     ITranslator<MainWindow> translator
 ) : IDynamicRenderer
 {
@@ -34,21 +28,7 @@ public class AutomatorRenderer
 
     public void Render()
     {
-        if (!Automator.Enabled)
-        {
-            BocchiUi.DrawIntro(translator.T(".automation.automator.description"));
-        }
-
-        if (ImGui.Button(Automator.Enabled
-            ? translator.T(".automation.automator.disable")
-            : translator.T(".automation.automator.enable")))
-        {
-            Automator.Toggle();
-        }
-
-        ImGui.Spacing();
-        PotTimerUi.Draw(potCycle, zones, data, translator);
-
+        BocchiUi.DrawIntro(translator.T(".automation.automator.description"));
         if (!Automator.Enabled)
         {
             return;
@@ -61,7 +41,7 @@ public class AutomatorRenderer
 
         if (WhyIdle() is { } why)
         {
-            BocchiUi.DrawStatusChip(translator.T($".automation.automator.why.{why}"), BocchiUi.StatusChipKind.Warn);
+            BocchiUi.WarnWrapped(translator.T($".automation.automator.why.{why}"));
         }
     }
 

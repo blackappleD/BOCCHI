@@ -107,7 +107,7 @@ public sealed class KnightshopperShoppingBackend(IKnightshopperIpc knightshopper
     /// Prefer the currency enum name + need/have counts (stable across UI languages);
     /// keep the English "Insufficient" wording as a fallback.
     /// </summary>
-    private static bool LooksLikeInsufficientFunds(string? message)
+    internal static bool LooksLikeInsufficientFunds(string? message)
     {
         if (string.IsNullOrEmpty(message))
         {

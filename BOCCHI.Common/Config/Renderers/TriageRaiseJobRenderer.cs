@@ -1,6 +1,5 @@
 using BOCCHI.Common.Config.Fields;
 using BOCCHI.Common.UI;
-using Dalamud.Bindings.ImGui;
 using Ocelot.Config.Renderers;
 using Ocelot.Extensions;
 using Ocelot.Services.Translation;
@@ -24,32 +23,14 @@ public sealed class TriageRaiseJobRenderer : IFieldRenderer<TriageRaiseJobAttrib
         }
 
         var value = (TriageRaiseJobPreference)(prop.GetValue(target) ?? TriageRaiseJobPreference.PhantomChemist);
-        bool changed = false;
-
-        BocchiUi.PushFieldStyle();
-        try
-        {
-            ImGui.BeginGroup();
-            if (ImGui.RadioButton(translator.T(ChemistKey), value == TriageRaiseJobPreference.PhantomChemist))
-            {
-                value = TriageRaiseJobPreference.PhantomChemist;
-                changed = true;
-            }
-
-            ImGui.SameLine();
-            if (ImGui.RadioButton(translator.T(WhiteMageKey), value == TriageRaiseJobPreference.PhantomWhiteMage))
-            {
-                value = TriageRaiseJobPreference.PhantomWhiteMage;
-                changed = true;
-            }
-
-            ImGui.EndGroup();
-            prop.Tooltip(owner, translator);
-        }
-        finally
-        {
-            BocchiUi.PopFieldStyle();
-        }
+        int index = value == TriageRaiseJobPreference.PhantomWhiteMage ? 1 : 0;
+        bool changed = BocchiUi.ComboRow(
+            prop.Label(owner, translator),
+            ref index,
+            [translator.T(ChemistKey), translator.T(WhiteMageKey)],
+            prop.Help(owner, translator),
+            prop.DisabledHelp(owner, translator));
+        value = index == 1 ? TriageRaiseJobPreference.PhantomWhiteMage : TriageRaiseJobPreference.PhantomChemist;
 
         if (changed)
         {
