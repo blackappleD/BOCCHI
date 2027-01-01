@@ -55,6 +55,9 @@ public class AutomationModeGuard
 
     private bool carrotPausedForShopping;
 
+    public bool HasRunningMode => Automator.IsActive || PotsTreasure.Running || Farmer.Running
+        || Hunter.Running || CarrotHunter.Running || buffRunner.IsRunning || shoppingFactory().IsActive;
+
     public bool RebornBlocksStart()
     {
         if (!pluginStatus.IsLoaded(BossModIpc.RebornPlugin))
@@ -281,9 +284,10 @@ public class AutomationModeGuard
             pathfinder.Stop();
             mtr.Stop();
             chains.CancelAll();
-            if (automatorConfig.ReenterAfterDuty)
+            if (automatorConfig.ReenterAfterDuty || automatorConfig.AutoStartIllegalMode)
             {
                 automatorConfig.ReenterAfterDuty = false;
+                automatorConfig.AutoStartIllegalMode = false;
                 configSaver.Save();
             }
             BocchiChat.Print(chat, uiConfig, translator.T(".status.emergency_stop_done"));

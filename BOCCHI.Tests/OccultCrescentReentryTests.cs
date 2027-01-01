@@ -37,10 +37,13 @@ public class OccultCrescentReentryTests
     {
         AutomatorConfig config = JsonConvert.DeserializeObject<AutomatorConfig>("{}")!;
         Assert.False(config.ReenterAfterDuty);
+        Assert.False(config.AutoStartIllegalMode);
         config.ReentryIsland = ReentryIsland.SouthHorn;
         config.ReenterAfterDuty = true;
+        config.AutoStartIllegalMode = true;
         var saved = JsonConvert.DeserializeObject<AutomatorConfig>(JsonConvert.SerializeObject(config))!;
         Assert.True(saved.ReenterAfterDuty);
+        Assert.True(saved.AutoStartIllegalMode);
         Assert.Equal(ReentryIsland.SouthHorn, saved.ReentryIsland);
     }
 
@@ -86,10 +89,13 @@ public class OccultCrescentReentryTests
         Assert.True(north.IsSelectedDuty(default, North));
     }
 
-    [Fact]
-    public void EmergencyStopPersistsTurningOffReentry()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void EmergencyStopPersistsTurningOffBothOptions(bool reenter, bool start)
     {
-        AutomatorConfig config = new() { ReenterAfterDuty = true };
+        AutomatorConfig config = new() { ReenterAfterDuty = reenter, AutoStartIllegalMode = start };
         IConfigSaver saver = StandIn.For<IConfigSaver>();
         AutomationModeGuard guard = new(
             () => StandIn.For<IAutomator>(), () => StandIn.For<IPotsTreasureMode>(),
@@ -102,6 +108,7 @@ public class OccultCrescentReentryTests
         guard.EmergencyStop();
 
         Assert.False(config.ReenterAfterDuty);
+        Assert.False(config.AutoStartIllegalMode);
         Assert.Equal(["Save"], ((StandIn)(object)saver).Calls);
     }
 }

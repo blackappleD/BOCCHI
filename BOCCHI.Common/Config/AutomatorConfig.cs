@@ -73,6 +73,9 @@ public class AutomatorConfig : IAutoConfig
     [Checkbox(Order = 10, Section = "reentry")]
     public bool ReenterAfterDuty { get; set; }
 
+    [Checkbox(Order = 11, Section = "reentry")]
+    public bool AutoStartIllegalMode { get; set; }
+
     [Checkbox(Switch = true, Order = 6, Section = "activities")]
     public bool PhantomJobsLevelingMode { get; set; } = false;
 

@@ -145,6 +145,10 @@
       "label": "Re-enter after the duty ends",
       "tooltip": "While in the Phantom Village, automatically talk to the attendant, confirm the selected island and commence the duty. Turn this off to stay in the village after leaving manually."
     },
+    "auto_start_illegal_mode": {
+      "label": "Start Illegal Mode automatically",
+      "tooltip": "Start once when your character is ready after entering South Horn or North Horn, manually or automatically. Stopping it keeps it off until the next entry."
+    },
     "stay_mounted_while_waiting_for_ce": {
       "label": "Stay mounted while waiting for CEs / Forked Tower",
       "tooltip": "Stay on your mount while waiting for a Critical Encounter or for Forked Tower to start."

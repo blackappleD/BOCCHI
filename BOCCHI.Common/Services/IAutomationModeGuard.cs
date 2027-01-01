@@ -14,6 +14,8 @@ public enum AutomationMode
 
 public interface IAutomationModeGuard
 {
+    bool HasRunningMode { get; }
+
     bool RebornBlocksStart();
 
     void EnsureExclusive(AutomationMode mode);

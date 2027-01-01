@@ -78,6 +78,7 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         services.AddSingleton<OperationalStatusBar>();
         services.AddSingleton<OccultCrescentWindowAutoOpener>();
         services.AddSingleton<OccultCrescentReentry>();
+        services.AddSingleton<IllegalModeAutoStart>();
         services.AddSingleton<CombatPathfindCancelService>();
         services.AddSingleton<IMainWindowTitleBarContributor, IllegalModeTitleBarContributor>();
         services.AddSingleton<IMainWindowTitleBarContributor, LogsTitleBarContributor>();

@@ -19,6 +19,7 @@ public static class QuickSettings
                 (typeof(AutomatorConfig), nameof(AutomatorConfig.ReturnToBaseCampAfterDeath)),
                 (typeof(AutomatorConfig), nameof(AutomatorConfig.ReentryIsland)),
                 (typeof(AutomatorConfig), nameof(AutomatorConfig.ReenterAfterDuty)),
+                (typeof(AutomatorConfig), nameof(AutomatorConfig.AutoStartIllegalMode)),
             ],
             [MainWindowSection.PotsTreasure] =
             [

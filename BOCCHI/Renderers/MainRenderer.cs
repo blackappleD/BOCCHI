@@ -81,6 +81,7 @@ public class MainRenderer
             Widgets.Section(translator.T("config.automator.sections.reentry"));
             configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReentryIsland));
             configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReenterAfterDuty));
+            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.AutoStartIllegalMode));
             if (reentry.NeedsNavigation)
             {
                 BocchiUi.WarnWrapped(translator.T("config.automator.reentry_walk"));
