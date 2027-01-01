@@ -3,7 +3,15 @@
   "restore_tooltip": "ウィンドウ全体を表示",
   "quick_settings": "クイック設定",
   "title": "BOCCHI",
-  "unsupported_zone": "BOCCHI を使うには、クレセントアイル（南征編または北征編）へ行ってください。",
+  "entry": {
+    "now": "今すぐ突入",
+    "cancel": "突入を中止",
+    "traveling": "蜃気楼の町の受付へ移動中…",
+    "entering": "選択した島への突入手続き中…",
+    "missing_navigation": "蜃気楼の町へ移動するには MappingTheRealm を有効にしてください。",
+    "failed": "突入できませんでした。MappingTheRealm の経路と開放状況を確認して再試行してください。",
+    "busy": "ロード中、戦闘中、コンテンツ参加中または申請中は突入できません。"
+  },
   "themes": {
     "kage": "Kageテーマ",
     "punish": "Punishテーマ",

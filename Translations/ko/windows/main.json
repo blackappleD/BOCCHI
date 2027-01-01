@@ -3,7 +3,15 @@
   "restore_tooltip": "창 전체 표시",
   "quick_settings": "빠른 설정",
   "title": "BOCCHI",
-  "unsupported_zone": "BOCCHI를 사용하려면 초승달 섬(남부 또는 북부)으로 이동하세요.",
+  "entry": {
+    "now": "지금 입장",
+    "cancel": "입장 취소",
+    "traveling": "마을의 입장 NPC에게 이동 중…",
+    "entering": "선택한 섬에 입장 중…",
+    "missing_navigation": "마을로 이동하려면 MappingTheRealm을 켜세요.",
+    "failed": "입장하지 못했습니다. MappingTheRealm 경로와 섬 개방 여부를 확인한 뒤 다시 시도하세요.",
+    "busy": "로딩, 전투, 임무 진행 또는 매칭 대기 중에는 입장할 수 없습니다."
+  },
   "themes": {
     "kage": "Kage 테마",
     "punish": "Punish 테마",

@@ -75,27 +75,10 @@ public class MainRenderer
             DrawThemeDots();
         }
 
-        if (reentry.InPhantomVillage)
-        {
-            ConfigGroup = "automation";
-            Widgets.Section(translator.T("config.automator.sections.reentry"));
-            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReentryIsland));
-            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReenterAfterDuty));
-            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.AutoStartIllegalMode));
-            if (reentry.NeedsNavigation)
-            {
-                BocchiUi.WarnWrapped(translator.T("config.automator.reentry_walk"));
-            }
-            else if (reentry.EntryUnavailable)
-            {
-                BocchiUi.WarnWrapped(translator.T("config.automator.reentry_unavailable"));
-            }
-            return;
-        }
-
         if (!zones.GetZone().IsOccultCrescentZone())
         {
-            BocchiUi.DrawStatusChip(translator.T(".unsupported_zone"), BocchiUi.StatusChipKind.Warn);
+            ConfigGroup = "automation";
+            DrawIslandEntry();
             return;
         }
 
@@ -139,6 +122,61 @@ public class MainRenderer
         using var card = Widgets.Card();
         DrawDetails(all);
         DrawQuickSettings(selected);
+    }
+
+    private void DrawIslandEntry()
+    {
+        Widgets.Section(translator.T("config.automator.sections.reentry"));
+        using (ImRaii.Disabled(reentry.EnteringNow))
+        {
+            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReentryIsland));
+        }
+        configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReenterAfterDuty));
+        configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.AutoStartIllegalMode));
+        ImGui.Spacing();
+
+        bool canEnter = reentry.CanEnterNow;
+        if (reentry.EnteringNow)
+        {
+            if (Widgets.DangerButton(translator.T(".entry.cancel")))
+            {
+                reentry.Cancel();
+                return;
+            }
+            ImGui.SameLine();
+            Widgets.TextWrapped(translator.T(reentry.Traveling ? ".entry.traveling" : ".entry.entering"), Theme.Colors.Muted);
+        }
+        else
+        {
+            using (ImRaii.Disabled(!canEnter))
+            {
+                if (Widgets.PrimaryButton(translator.T(".entry.now")))
+                {
+                    reentry.EnterNow();
+                }
+            }
+        }
+
+        if (!reentry.InPhantomVillage && !mtr.IsAvailable)
+        {
+            BocchiUi.WarnWrapped(translator.T(".entry.missing_navigation"));
+        }
+        else if (reentry.TravelFailed)
+        {
+            BocchiUi.WarnWrapped(translator.T(".entry.failed"));
+        }
+        else if (reentry.NeedsNavigation)
+        {
+            BocchiUi.WarnWrapped(translator.T("config.automator.reentry_walk"));
+        }
+        else if (reentry.EntryUnavailable)
+        {
+            BocchiUi.WarnWrapped(translator.T("config.automator.reentry_unavailable"));
+        }
+        else if (!reentry.EnteringNow && !canEnter)
+        {
+            Widgets.TextWrapped(translator.T(".entry.busy"), Theme.Colors.Muted);
+        }
     }
 
     private void DrawThemeDots()

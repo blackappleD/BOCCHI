@@ -36,7 +36,8 @@ public class AutomationModeGuard
     UIConfig uiConfig,
     ITranslator<MainWindow> translator,
     Func<IShoppingService> shoppingFactory,
-    IConfigSaver configSaver
+    IConfigSaver configSaver,
+    OccultCrescentReentry reentry
 ) : IAutomationModeGuard
 {
     private IAutomator Automator => automatorFactory();
@@ -240,6 +241,7 @@ public class AutomationModeGuard
         stopping = true;
         try
         {
+            reentry.Cancel();
             treasurePausedForShopping = false;
             carrotPausedForShopping = false;
 

@@ -3,7 +3,15 @@
   "restore_tooltip": "显示整个窗口",
   "quick_settings": "快捷设置",
   "title": "BOCCHI",
-  "unsupported_zone": "请前往新月岛（新月岛南部或北部）以使用 BOCCHI。",
+  "entry": {
+    "now": "立即进入",
+    "cancel": "取消进入",
+    "traveling": "正在前往幻境村找杰弗瑞…",
+    "entering": "正在进入所选岛屿…",
+    "missing_navigation": "请先启用 MappingTheRealm，才能自动前往幻境村。",
+    "failed": "未能完成入岛。请检查 MappingTheRealm 的路线和岛屿解锁情况后重试。",
+    "busy": "当前状态无法进入新月岛，请在脱离战斗、任务及排队后重试。"
+  },
   "themes": {
     "kage": "Kage 主题",
     "punish": "Punish 主题",

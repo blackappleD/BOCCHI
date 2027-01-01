@@ -33,9 +33,11 @@ public sealed class OccultCrescentReentry(
     private const uint AttendantId = 1053611;
     private static readonly Vector3 Entrance = new(-77.96f, 5f, -15.40f);
 
-    private enum Step { Approach, SelectIsland, Confirm, WaitForDuty, Departing }
+    private enum Step { Approach, TravelToVillage, SelectIsland, Confirm, WaitForDuty, Departing }
 
     private Step step;
+    private ReentryIsland? immediate;
+    private bool pauseAutoThisVisit;
     private ReentryDialog? dialog;
     private long nextUpdate;
     private long retryAfter;
@@ -44,25 +46,116 @@ public sealed class OccultCrescentReentry(
 
     public bool InPhantomVillage => client.TerritoryType == PhantomVillage;
 
+    public bool EnteringNow => immediate.HasValue;
+
+    public bool Traveling => step == Step.TravelToVillage;
+
+    public bool TravelFailed { get; private set; }
+
     public bool NeedsNavigation { get; private set; }
 
     public bool EntryUnavailable { get; private set; }
 
+    private bool BetweenAreas => conditions[ConditionFlag.BetweenAreas] || conditions[ConditionFlag.BetweenAreas51];
+
+    private bool InQueueOrDuty => conditions[ConditionFlag.InDutyQueue] || conditions[ConditionFlag.WaitingForDuty]
+        || conditions[ConditionFlag.WaitingForDutyFinder] || conditions[ConditionFlag.BoundByDuty]
+        || conditions[ConditionFlag.BoundByDuty56] || conditions[ConditionFlag.BoundByDuty95];
+
+    public bool CanEnterNow => !EnteringNow && client.IsLoggedIn && !BetweenAreas && !InQueueOrDuty
+        && client.TerritoryType is not (0 or (uint)ZoneId.SouthHorn or (uint)ZoneId.NorthHorn)
+        && objects.LocalPlayer is { IsDead: false } && !conditions[ConditionFlag.InCombat]
+        && !conditions[ConditionFlag.WatchingCutscene] && !conditions[ConditionFlag.WatchingCutscene78]
+        && Enum.IsDefined(config.ReentryIsland) && (InPhantomVillage || mtr.IsAvailable);
+
+    public void EnterNow()
+    {
+        if (!CanEnterNow)
+        {
+            return;
+        }
+
+        if (!InPhantomVillage || dialog?.Island != config.ReentryIsland)
+        {
+            Reset();
+        }
+        TravelFailed = pauseAutoThisVisit = false;
+        immediate = config.ReentryIsland;
+        if (InPhantomVillage)
+        {
+            // Keep any in-progress automatic dialog or local walk.
+            return;
+        }
+
+        try
+        {
+            step = Step.TravelToVillage;
+            walking = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            route = mtr.PathToInteractable(PhantomVillage, Entrance, AttendantId, 2.5f, walking.Token,
+                new MovementOptions { StayInZone = false, QueueIfBusy = true });
+        }
+        catch (Exception ex)
+        {
+            FailTravel(ex);
+        }
+    }
+
+    public void Cancel()
+    {
+        // Cancelling in the village must not restart the same dialog on the next frame.
+        pauseAutoThisVisit = config.ReenterAfterDuty && InPhantomVillage;
+        Reset();
+    }
+
     public void Update()
     {
-        if (!config.ReenterAfterDuty || !InPhantomVillage || !client.IsLoggedIn
-            || !Enum.IsDefined(config.ReentryIsland) || conditions[ConditionFlag.BetweenAreas]
-            || conditions[ConditionFlag.BetweenAreas51] || objects.LocalPlayer is not { } player)
+        if (pauseAutoThisVisit && (!config.ReenterAfterDuty || !InPhantomVillage))
         {
-            if (dialog != null)
+            pauseAutoThisVisit = false;
+        }
+
+        if (!EnteringNow && !config.ReenterAfterDuty && dialog == null && !TravelFailed)
+        {
+            return;
+        }
+
+        if (Traveling && BetweenAreas)
+        {
+            return;
+        }
+
+        if (!client.IsLoggedIn || client.TerritoryType is (uint)ZoneId.SouthHorn or (uint)ZoneId.NorthHorn)
+        {
+            if (EnteringNow || dialog != null || TravelFailed)
             {
                 Reset();
             }
             return;
         }
 
+        if (Traveling)
+        {
+            UpdateTravel();
+            return;
+        }
+
+        ReentryIsland island = immediate ?? config.ReentryIsland;
+        if (!InPhantomVillage || !Enum.IsDefined(island) || (!EnteringNow && (!config.ReenterAfterDuty || pauseAutoThisVisit)))
+        {
+            if (EnteringNow || dialog != null)
+            {
+                Reset();
+            }
+            return;
+        }
+
+        if (BetweenAreas || objects.LocalPlayer is not { } player)
+        {
+            return;
+        }
+
         long now = Environment.TickCount64;
-        if (dialog != null && dialog.Island != config.ReentryIsland)
+        if (dialog != null && dialog.Island != island)
         {
             Reset();
         }
@@ -77,7 +170,8 @@ public sealed class OccultCrescentReentry(
         {
             if (dialog == null)
             {
-                dialog = ReentryDialog.Load(config.ReentryIsland, data, evaluator);
+                TravelFailed = false;
+                dialog = ReentryDialog.Load(island, data, evaluator);
                 nextUpdate = now + 2000;
                 return;
             }
@@ -93,13 +187,42 @@ public sealed class OccultCrescentReentry(
         }
         catch (Exception ex)
         {
-            logger.Warning(ex, "Could not enter {Island} from the Phantom Village", config.ReentryIsland);
+            logger.Warning(ex, "Could not enter {Island} from the Phantom Village", island);
+            bool manual = EnteringNow;
             Reset();
+            TravelFailed = manual;
             nextUpdate = now + 30000;
         }
     }
 
     public void OnStop() => Reset();
+
+    private void UpdateTravel()
+    {
+        // MappingTheRealm owns the whole trip, including intermediate teleports.
+        if (!mtr.IsAvailable || route == null)
+        {
+            FailTravel(null);
+            return;
+        }
+        if (!route.IsCompleted)
+        {
+            return;
+        }
+        if (!InPhantomVillage || route.IsCanceled)
+        {
+            FailTravel(route.Exception?.GetBaseException());
+            return;
+        }
+
+        // If only the final approach failed, use the same local walk as automatic re-entry.
+        if (route.Exception is { } error)
+        {
+            logger.Warning(error.GetBaseException(), "Reached the Phantom Village, retrying the approach on foot");
+        }
+        StopWalking();
+        step = Step.Approach;
+    }
 
     private unsafe void Tick(ReentryDialog target, Vector3 player, long now)
     {
@@ -116,6 +239,7 @@ public sealed class OccultCrescentReentry(
             if (target.IsSelectedDuty(ContentsFinder.Instance()->QueueInfo.PoppedQueueEntry, title))
             {
                 new AddonMaster.ContentsFinderConfirm(ready).Commence();
+                immediate = null;
                 step = Step.Departing;
                 retryAfter = now + 15000;
                 logger.Info("Commencing {Island}", target.Island);
@@ -123,8 +247,7 @@ public sealed class OccultCrescentReentry(
             return;
         }
 
-        if (conditions[ConditionFlag.InDutyQueue] || conditions[ConditionFlag.WaitingForDuty]
-            || conditions[ConditionFlag.WaitingForDutyFinder] || conditions[ConditionFlag.BoundByDuty])
+        if (InQueueOrDuty)
         {
             StopWalking();
             return;
@@ -219,6 +342,11 @@ public sealed class OccultCrescentReentry(
         }
         if (route != null)
         {
+            if (EnteringNow && !route.IsCompletedSuccessfully)
+            {
+                FailTravel(route.Exception?.GetBaseException());
+                return;
+            }
             if (route.Exception is { } error)
             {
                 logger.Warning(error.GetBaseException(), "Could not reach the Phantom Village attendant");
@@ -240,6 +368,13 @@ public sealed class OccultCrescentReentry(
             MovementOptions.OnFoot with { StayInZone = true });
     }
 
+    private void FailTravel(Exception? error)
+    {
+        logger.Warning(error, "Could not reach the Phantom Village attendant");
+        Cancel();
+        TravelFailed = true;
+    }
+
     private void StopWalking()
     {
         walking?.Cancel();
@@ -252,6 +387,8 @@ public sealed class OccultCrescentReentry(
     private void Reset()
     {
         StopWalking();
+        immediate = null;
+        TravelFailed = false;
         dialog = null;
         EntryUnavailable = false;
         step = Step.Approach;

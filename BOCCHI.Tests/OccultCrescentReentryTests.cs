@@ -1,3 +1,4 @@
+using System.Numerics;
 using BOCCHI.Automator.Services;
 using BOCCHI.Buff.Services;
 using BOCCHI.Common.Config;
@@ -5,6 +6,8 @@ using BOCCHI.MobFarmer.Services;
 using BOCCHI.Services;
 using BOCCHI.Services.Shopping;
 using BOCCHI.Treasure.Services;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Newtonsoft.Json;
@@ -24,6 +27,154 @@ public class OccultCrescentReentryTests
     private const string South = "蜃景幻界新月岛 南征之章";
     private const string Tower = North + "（两歧塔 超魔之塔）";
     private const string SyncWarning = "\n\n※知见等级超过20级时，\n会自动将知见等级同步到20级。";
+
+    private sealed class Trip
+    {
+        public uint Territory = 129;
+        public bool LoggedIn = true;
+        public bool Available = true;
+        public ConditionFlag? Condition;
+        public readonly TaskCompletionSource Route = new();
+        public readonly List<object?[]> Calls = [];
+        public readonly AutomatorConfig Config = new() { ReentryIsland = ReentryIsland.SouthHorn };
+        public readonly OccultCrescentReentry Entry;
+
+        public Trip()
+        {
+            var client = StandIn.For<IClientState>(s => s.Answers("TerritoryType", _ => Territory)
+                .Answers("IsLoggedIn", _ => LoggedIn));
+            var conditions = StandIn.For<ICondition>(s => s.Answers("get_Item", args => (ConditionFlag)args[0]! == Condition));
+            var objects = StandIn.For<IObjectTable>(s => s.Answers("LocalPlayer", StandIn.For<IPlayerCharacter>()));
+            var mtr = StandIn.For<IMappingTheRealmIpc>(s => s.Answers("IsAvailable", _ => Available)
+                .Answers("PathToInteractable", args =>
+                {
+                    Calls.Add(args);
+                    return Route.Task;
+                }));
+            Entry = new(Config, client, conditions, objects, null!, null!, null!, mtr, new QuietLog<OccultCrescentReentry>());
+        }
+    }
+
+    [Fact]
+    public void ImmediateEntryTravelsOnceAndHandsOffToTheVillageAfterLoading()
+    {
+        Trip trip = new();
+        trip.Entry.Update();
+        Assert.Empty(trip.Calls);
+        trip.Entry.EnterNow();
+        trip.Entry.EnterNow();
+        object?[] call = Assert.Single(trip.Calls);
+        Assert.Equal(1278u, call[0]);
+        Assert.Equal(new Vector3(-77.96f, 5f, -15.40f), call[1]);
+        Assert.Equal(1053611u, call[2]);
+        Assert.False(Assert.IsType<MovementOptions>(call[5]).StayInZone);
+        CancellationToken token = Assert.IsType<CancellationToken>(call[4]);
+
+        trip.Condition = ConditionFlag.BetweenAreas;
+        trip.Territory = 0;
+        trip.Entry.Update();
+        trip.Territory = 1185;
+        trip.Condition = null;
+        trip.Entry.Update();
+        trip.Condition = ConditionFlag.BetweenAreas51;
+        trip.Route.SetResult();
+        trip.Entry.Update();
+        Assert.False(token.IsCancellationRequested);
+        Assert.True(trip.Entry.Traveling);
+
+        trip.Territory = 1278;
+        trip.Condition = null;
+        trip.Entry.Update();
+        Assert.False(trip.Entry.Traveling);
+        Assert.True(trip.Entry.EnteringNow);
+        Assert.False(trip.Config.ReenterAfterDuty);
+        Assert.False(trip.Config.AutoStartIllegalMode);
+        Assert.Equal(ReentryIsland.SouthHorn, trip.Config.ReentryIsland);
+
+        trip.Territory = 1252;
+        trip.Entry.Update();
+        Assert.False(trip.Entry.EnteringNow);
+        Assert.False(trip.Entry.CanEnterNow);
+    }
+
+    [Fact]
+    public void ArrivalAllowsLocalApproachEvenIfTheLastLegFailed()
+    {
+        Trip trip = new();
+        trip.Entry.EnterNow();
+        trip.Territory = 1278;
+        trip.Route.SetException(new InvalidOperationException("No path to the exact NPC position"));
+        trip.Entry.Update();
+        Assert.True(trip.Entry.EnteringNow);
+        Assert.False(trip.Entry.Traveling);
+        Assert.False(trip.Entry.TravelFailed);
+        trip.Entry.Cancel();
+    }
+
+    [Fact]
+    public void ReentryAloneDoesNotTravelAndTheButtonWorksLocallyWithoutMappingTheRealm()
+    {
+        Trip trip = new();
+        trip.Config.ReenterAfterDuty = true;
+        trip.Entry.Update();
+        Assert.Empty(trip.Calls);
+        trip.Available = false;
+        trip.Entry.EnterNow();
+        Assert.False(trip.Entry.EnteringNow);
+        trip.Territory = 1278;
+        trip.Entry.EnterNow();
+        Assert.True(trip.Entry.EnteringNow);
+        Assert.Empty(trip.Calls);
+        trip.Entry.Cancel();
+        trip.Entry.Update();
+        Assert.False(trip.Entry.EnteringNow);
+        Assert.True(trip.Config.ReenterAfterDuty);
+    }
+
+    [Theory]
+    [InlineData(ConditionFlag.InCombat)]
+    [InlineData(ConditionFlag.InDutyQueue)]
+    [InlineData(ConditionFlag.BoundByDuty)]
+    [InlineData(ConditionFlag.BetweenAreas)]
+    public void CannotStartNavigationWhileBusy(ConditionFlag flag)
+    {
+        Trip trip = new() { Condition = flag };
+        trip.Entry.EnterNow();
+        Assert.Empty(trip.Calls);
+        Assert.False(trip.Entry.EnteringNow);
+    }
+
+    [Fact]
+    public void CancellingOnlyTheTripLeavesBothSettingsIntact()
+    {
+        Trip trip = new();
+        trip.Config.ReenterAfterDuty = trip.Config.AutoStartIllegalMode = true;
+        trip.Entry.EnterNow();
+        trip.Entry.Cancel();
+        Assert.True(Assert.IsType<CancellationToken>(Assert.Single(trip.Calls)[4]).IsCancellationRequested);
+        Assert.False(trip.Entry.EnteringNow);
+        Assert.True(trip.Config.ReenterAfterDuty);
+        Assert.True(trip.Config.AutoStartIllegalMode);
+    }
+
+    [Fact]
+    public void FailedRouteCanBeRetriedAndLogoutCancelsNavigation()
+    {
+        Trip trip = new();
+        trip.Entry.EnterNow();
+        trip.Route.SetException(new InvalidOperationException("No route"));
+        trip.Entry.Update();
+        Assert.False(trip.Entry.EnteringNow);
+        Assert.True(trip.Entry.TravelFailed);
+        Assert.True(trip.Entry.CanEnterNow);
+
+        Trip next = new();
+        next.Entry.EnterNow();
+        next.LoggedIn = false;
+        next.Entry.Update();
+        Assert.True(Assert.IsType<CancellationToken>(Assert.Single(next.Calls)[4]).IsCancellationRequested);
+        Assert.False(next.Entry.EnteringNow);
+    }
 
     private static ReentryDialog Dialog(ReentryIsland island)
     {
@@ -95,7 +246,11 @@ public class OccultCrescentReentryTests
     [InlineData(true, true)]
     public void EmergencyStopPersistsTurningOffBothOptions(bool reenter, bool start)
     {
-        AutomatorConfig config = new() { ReenterAfterDuty = reenter, AutoStartIllegalMode = start };
+        Trip trip = new();
+        AutomatorConfig config = trip.Config;
+        config.ReenterAfterDuty = reenter;
+        config.AutoStartIllegalMode = start;
+        trip.Entry.EnterNow();
         IConfigSaver saver = StandIn.For<IConfigSaver>();
         AutomationModeGuard guard = new(
             () => StandIn.For<IAutomator>(), () => StandIn.For<IPotsTreasureMode>(),
@@ -103,10 +258,12 @@ public class OccultCrescentReentryTests
             () => StandIn.For<ICarrotHunter>(), config, StandIn.For<IBuffRunner>(),
             StandIn.For<IPathfinder>(), StandIn.For<IMappingTheRealmIpc>(), null!,
             StandIn.For<IChainManager>(), StandIn.For<IChatGui>(), new UIConfig(),
-            StandIn.For<ITranslator<MainWindow>>(s => s.Answers("T", "stopped")), () => StandIn.For<IShoppingService>(), saver);
+            StandIn.For<ITranslator<MainWindow>>(s => s.Answers("T", "stopped")), () => StandIn.For<IShoppingService>(), saver, trip.Entry);
 
         guard.EmergencyStop();
 
+        Assert.False(trip.Entry.EnteringNow);
+        Assert.True(Assert.IsType<CancellationToken>(Assert.Single(trip.Calls)[4]).IsCancellationRequested);
         Assert.False(config.ReenterAfterDuty);
         Assert.False(config.AutoStartIllegalMode);
         Assert.Equal(["Save"], ((StandIn)(object)saver).Calls);

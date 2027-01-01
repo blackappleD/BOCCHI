@@ -3,7 +3,15 @@
   "restore_tooltip": "Show the whole window",
   "quick_settings": "Quick settings",
   "title": "BOCCHI",
-  "unsupported_zone": "Go to Occult Crescent (South or North Horn) to use BOCCHI.",
+  "entry": {
+    "now": "Enter now",
+    "cancel": "Cancel entry",
+    "traveling": "Traveling to the Phantom Village attendant…",
+    "entering": "Entering the selected island…",
+    "missing_navigation": "Enable MappingTheRealm to travel to the Phantom Village.",
+    "failed": "Entry failed. Check the route in MappingTheRealm and confirm the island is unlocked, then try again.",
+    "busy": "Entry is unavailable while loading, in combat, in a duty or queued."
+  },
   "themes": {
     "kage": "Kage theme",
     "punish": "Punish theme",
