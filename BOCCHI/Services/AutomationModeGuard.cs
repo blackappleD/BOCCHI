@@ -9,6 +9,7 @@ using BOCCHI.Services.Shopping;
 using BOCCHI.Treasure.Services;
 using Dalamud.Plugin.Services;
 using Ocelot.Chain;
+using Ocelot.Config;
 using Ocelot.Ipc.BossMod;
 using Ocelot.Ipc.MappingTheRealm;
 using Ocelot.Services.Pathfinding;
@@ -34,7 +35,8 @@ public class AutomationModeGuard
     IChatGui chat,
     UIConfig uiConfig,
     ITranslator<MainWindow> translator,
-    Func<IShoppingService> shoppingFactory
+    Func<IShoppingService> shoppingFactory,
+    IConfigSaver configSaver
 ) : IAutomationModeGuard
 {
     private IAutomator Automator => automatorFactory();
@@ -279,6 +281,11 @@ public class AutomationModeGuard
             pathfinder.Stop();
             mtr.Stop();
             chains.CancelAll();
+            if (automatorConfig.ReenterAfterDuty)
+            {
+                automatorConfig.ReenterAfterDuty = false;
+                configSaver.Save();
+            }
             BocchiChat.Print(chat, uiConfig, translator.T(".status.emergency_stop_done"));
         }
         finally

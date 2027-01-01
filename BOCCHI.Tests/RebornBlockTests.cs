@@ -65,7 +65,7 @@ public class RebornBlockTests
         AutomationModeGuard guard = new(
             null!, null!, null!, null!, null!, new AutomatorConfig(), null!, null!, null!,
             Loaded(plugins), null!, chat, new UIConfig(),
-            StandIn.For<ITranslator<MainWindow>>(s => s.Answers("T", "reason")), null!);
+            StandIn.For<ITranslator<MainWindow>>(s => s.Answers("T", "reason")), null!, null!);
 
         Assert.Equal(blocked, guard.RebornBlocksStart());
         Assert.Equal(blocked ? ["PrintError"] : [], ((StandIn)(object)chat).Calls);

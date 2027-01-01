@@ -77,6 +77,7 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         services.AddSingleton<IAutomationModeGuard, AutomationModeGuard>();
         services.AddSingleton<OperationalStatusBar>();
         services.AddSingleton<OccultCrescentWindowAutoOpener>();
+        services.AddSingleton<OccultCrescentReentry>();
         services.AddSingleton<CombatPathfindCancelService>();
         services.AddSingleton<IMainWindowTitleBarContributor, IllegalModeTitleBarContributor>();
         services.AddSingleton<IMainWindowTitleBarContributor, LogsTitleBarContributor>();
@@ -96,6 +97,8 @@ public sealed class Plugin(IDalamudPluginInterface plugin, IPluginLog logger) : 
         services.AddSingleton<NoOpFilter<CombatAutorotation>>();
         services.AddSingleton<AutoRepairMethodDisplay>();
         services.AddSingleton<NoOpFilter<AutoRepairMethod>>();
+        services.AddSingleton<ReentryIslandDisplay>();
+        services.AddSingleton<NoOpFilter<ReentryIsland>>();
         services.AddSingleton<IFieldRenderer<TriageRaiseJobAttribute>, TriageRaiseJobRenderer>();
         services.AddSingleton<IFieldRenderer<BossModPresetOptionsAttribute>, BossModPresetOptionsRenderer>();
         services.AddSingleton<IFieldRenderer<WrathOccultOptionBlacklistAttribute>, WrathOccultOptionBlacklistRenderer>();

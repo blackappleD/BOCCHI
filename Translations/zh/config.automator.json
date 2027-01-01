@@ -1,10 +1,13 @@
 {
   "label": "常规",
   "tooltip": "违规模式做什么：危命任务、紧急遭遇战、魔法罐、战斗、寻宝、等待时间、修理，以及倒地后的处理。",
+  "reentry_walk": "请靠近杰弗瑞，或启用 MappingTheRealm 自动走过去。",
+  "reentry_unavailable": "当前对话中没有可用的目标选项。请检查岛屿是否已解锁，并关闭对话后重试。",
   "sections": {
     "activities": "活动",
     "combat": "战斗",
     "travel": "移动",
+    "reentry": "新月岛重进",
     "triage": "急救",
     "treasure": "寻宝",
     "repair": "修理",
@@ -130,6 +133,17 @@
         "short": "短（0.5秒）",
         "long": "长（1秒）"
       }
+    },
+    "reentry_island": {
+      "label": "目标岛屿",
+      "options": {
+        "south_horn": "南征之章",
+        "north_horn": "北征之章"
+      }
+    },
+    "reenter_after_duty": {
+      "label": "任务结束后重新进入",
+      "tooltip": "只要在幻境村，就会自动找杰弗瑞，确认进入所选岛屿并点击出发。手动离岛后也会重进，想留在村里时请先取消勾选。"
     },
     "stay_mounted_while_waiting_for_ce": {
       "label": "等待紧急遭遇战 / 两歧塔时保持坐骑",

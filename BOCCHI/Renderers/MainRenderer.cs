@@ -2,6 +2,7 @@ using BOCCHI.Common;
 using BOCCHI.Common.Config;
 using BOCCHI.Common.Data.Zones;
 using BOCCHI.Common.UI;
+using BOCCHI.Services;
 using BOCCHI.Treasure;
 using BOCCHI.UI;
 using Dalamud.Bindings.ImGui;
@@ -26,6 +27,7 @@ public class MainRenderer
 (
     IServiceProvider services,
     IZoneProvider zones,
+    OccultCrescentReentry reentry,
     IPotCycleTracker potCycle,
     OperationalStatusBar statusBar,
     IConfigWindow configWindow,
@@ -71,6 +73,23 @@ public class MainRenderer
         if (!Minimized)
         {
             DrawThemeDots();
+        }
+
+        if (reentry.InPhantomVillage)
+        {
+            ConfigGroup = "automation";
+            Widgets.Section(translator.T("config.automator.sections.reentry"));
+            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReentryIsland));
+            configRenderer.RenderField(automatorConfig, nameof(AutomatorConfig.ReenterAfterDuty));
+            if (reentry.NeedsNavigation)
+            {
+                BocchiUi.WarnWrapped(translator.T("config.automator.reentry_walk"));
+            }
+            else if (reentry.EntryUnavailable)
+            {
+                BocchiUi.WarnWrapped(translator.T("config.automator.reentry_unavailable"));
+            }
+            return;
         }
 
         if (!zones.GetZone().IsOccultCrescentZone())

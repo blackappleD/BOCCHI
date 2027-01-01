@@ -17,6 +17,8 @@ public static class QuickSettings
                 (typeof(BuffConfig), nameof(BuffConfig.ShouldAutomateBuffs)),
                 (typeof(AutomatorConfig), nameof(AutomatorConfig.AutoAcceptRaise)),
                 (typeof(AutomatorConfig), nameof(AutomatorConfig.ReturnToBaseCampAfterDeath)),
+                (typeof(AutomatorConfig), nameof(AutomatorConfig.ReentryIsland)),
+                (typeof(AutomatorConfig), nameof(AutomatorConfig.ReenterAfterDuty)),
             ],
             [MainWindowSection.PotsTreasure] =
             [

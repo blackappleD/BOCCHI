@@ -67,6 +67,12 @@ public class AutomatorConfig : IAutoConfig
     [Checkbox(Order = 8, Section = "travel")]
     public bool StayMountedWhileWaitingForCe { get; set; } = false;
 
+    [EnumSelectDisplay<ReentryIsland, ReentryIslandDisplay>(Order = 9, Section = "reentry")]
+    public ReentryIsland ReentryIsland { get; set; } = ReentryIsland.NorthHorn;
+
+    [Checkbox(Order = 10, Section = "reentry")]
+    public bool ReenterAfterDuty { get; set; }
+
     [Checkbox(Switch = true, Order = 6, Section = "activities")]
     public bool PhantomJobsLevelingMode { get; set; } = false;
 

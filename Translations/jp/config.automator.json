@@ -1,10 +1,13 @@
 {
   "label": "一般",
   "tooltip": "不正モードの動作：FATE、クリティカルエンカウント、ポット、戦闘、宝箱、待ち時間、修理、戦闘不能時の動作。",
+  "reentry_walk": "受付に近づくか、MappingTheRealm を有効にして自動で移動してください。",
+  "reentry_unavailable": "この会話では選択した行き先を選べません。開放済みか確認してから、会話を閉じて再試行してください。",
   "sections": {
     "activities": "アクティビティ",
     "combat": "戦闘",
     "travel": "移動",
+    "reentry": "クレセントアイルへの再突入",
     "triage": "トリアージ",
     "treasure": "トレジャー",
     "repair": "修理",
@@ -130,6 +133,17 @@
         "short": "短（0.5秒）",
         "long": "長（1秒）"
       }
+    },
+    "reentry_island": {
+      "label": "行き先",
+      "options": {
+        "south_horn": "南征編",
+        "north_horn": "北征編"
+      }
+    },
+    "reenter_after_duty": {
+      "label": "コンテンツ終了後に再突入する",
+      "tooltip": "蜃気楼の町にいると、受付に話しかけて選択した島への突入を自動で確定します。手動で退出して町に残る場合は、先にオフにしてください。"
     },
     "stay_mounted_while_waiting_for_ce": {
       "label": "CE / フォークタワー待機中はマウントしたまま",

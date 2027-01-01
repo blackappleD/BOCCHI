@@ -1,10 +1,13 @@
 {
   "label": "일반",
   "tooltip": "자동 모드가 하는 일: 돌발, 비상 조우, 항아리, 전투, 보물, 대기 시간, 수리, 전투 불능 시 동작.",
+  "reentry_walk": "입장 NPC에게 다가가거나 MappingTheRealm을 켜서 자동으로 이동하세요.",
+  "reentry_unavailable": "현재 대화에서 해당 항목을 선택할 수 없습니다. 섬 개방 여부를 확인한 뒤 대화를 닫고 다시 시도하세요.",
   "sections": {
     "activities": "활동",
     "combat": "전투",
     "travel": "이동",
+    "reentry": "초승달 섬 재입장",
     "triage": "다른 유저 부활",
     "treasure": "보물",
     "repair": "수리",
@@ -130,6 +133,17 @@
         "short": "짧음 (0.5초)",
         "long": "김 (1초)"
       }
+    },
+    "reentry_island": {
+      "label": "목적지",
+      "options": {
+        "south_horn": "남부",
+        "north_horn": "북부"
+      }
+    },
+    "reenter_after_duty": {
+      "label": "임무 종료 후 재입장",
+      "tooltip": "마을에 있으면 자동으로 입장 NPC에게 말을 걸고 선택한 섬에 입장합니다. 직접 퇴장한 후 마을에 머무르려면 미리 꺼 주세요."
     },
     "stay_mounted_while_waiting_for_ce": {
       "label": "비상 조우·포크 타워 대기 중 탈것 유지",

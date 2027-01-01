@@ -1,10 +1,13 @@
 {
   "label": "General",
   "tooltip": "What Illegal Mode does: FATEs, Critical Encounters, pots, combat, treasure, waiting times, repairs and what happens when you die.",
+  "reentry_walk": "Move closer to the attendant or enable MappingTheRealm to walk there automatically.",
+  "reentry_unavailable": "The selected option is unavailable in this dialog. Check that the island is unlocked and close the dialog to retry.",
   "sections": {
     "activities": "Activities",
     "combat": "Combat",
     "travel": "Travel",
+    "reentry": "Occult Crescent re-entry",
     "triage": "Triage",
     "treasure": "Treasure",
     "repair": "Repair",
@@ -130,6 +133,17 @@
         "short": "Short (0.5s)",
         "long": "Long (1s)"
       }
+    },
+    "reentry_island": {
+      "label": "Destination",
+      "options": {
+        "south_horn": "South Horn",
+        "north_horn": "North Horn"
+      }
+    },
+    "reenter_after_duty": {
+      "label": "Re-enter after the duty ends",
+      "tooltip": "While in the Phantom Village, automatically talk to the attendant, confirm the selected island and commence the duty. Turn this off to stay in the village after leaving manually."
     },
     "stay_mounted_while_waiting_for_ce": {
       "label": "Stay mounted while waiting for CEs / Forked Tower",
